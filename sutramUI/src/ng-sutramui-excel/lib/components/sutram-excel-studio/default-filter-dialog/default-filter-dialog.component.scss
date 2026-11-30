@@ -1,0 +1,255 @@
+/**
+ * default-filter-dialog.component.scss
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Superior Default Filter Dialog styling with full Dark Mode Protection (Rule 21).
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+
+:host {
+  display: block;
+}
+
+.default-filter-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-family: inherit;
+
+  .security-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.3);
+    border-radius: 8px;
+
+    .banner-icon {
+      font-size: 1.25rem;
+      margin-top: 2px;
+    }
+
+    .banner-text {
+      font-size: 0.78rem;
+      line-height: 1.45;
+      color: var(--erp-text, #334155);
+    }
+  }
+
+  .create-filter-card {
+    background: var(--erp-bg, #f8fafc);
+    border: 1px solid var(--erp-surface-border, #e2e8f0);
+    border-radius: 8px;
+    padding: 12px 14px;
+
+    .form-title {
+      font-size: 0.84rem;
+      font-weight: 700;
+      margin: 0 0 10px 0;
+      color: var(--erp-text, #1e293b);
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 12px;
+
+      .form-field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+
+        .field-label {
+          font-size: 0.75rem;
+          font-weight: 600;
+          color: var(--erp-text-muted, #64748b);
+        }
+
+        input {
+          font-size: 0.8rem;
+        }
+      }
+    }
+
+    .form-toggles-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+
+      .toggle-wrap {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.78rem;
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .btn-save-filter {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 14px;
+        border-radius: 6px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        cursor: pointer;
+        border: none;
+        background: var(--erp-primary, #6366f1);
+        color: #ffffff;
+        transition: all 0.15s ease;
+
+        &:hover:not(:disabled) {
+          filter: brightness(1.1);
+        }
+
+        &:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+      }
+    }
+  }
+
+  .registered-filters-section {
+    .section-title {
+      font-size: 0.82rem;
+      font-weight: 700;
+      margin: 0 0 8px 0;
+      color: var(--erp-text, #1e293b);
+    }
+
+    .no-filters-empty {
+      padding: 20px;
+      text-align: center;
+      background: var(--erp-bg, #f8fafc);
+      border-radius: 6px;
+      border: 1px dashed var(--erp-surface-border, #e2e8f0);
+    }
+
+    .filters-table-wrap {
+      border: 1px solid var(--erp-surface-border, #e2e8f0);
+      border-radius: 6px;
+      overflow: hidden;
+
+      .filter-name-text {
+        font-weight: 600;
+        font-size: 0.8rem;
+      }
+
+      .expr-code {
+        color: var(--erp-primary, #6366f1);
+        font-size: 0.76rem;
+      }
+
+      .badge-toggle-btn {
+        padding: 2px 8px;
+        border-radius: 10px;
+        font-size: 0.7rem;
+        font-weight: 700;
+        border: 1px solid var(--erp-surface-border, #cbd5e1);
+        background: var(--erp-bg, #f1f5f9);
+        color: var(--erp-text-muted, #64748b);
+        cursor: pointer;
+
+        &.active {
+          background: rgba(16, 185, 129, 0.15);
+          color: #059669;
+          border-color: rgba(16, 185, 129, 0.4);
+        }
+      }
+
+      .btn-delete-action {
+        border: none;
+        background: transparent;
+        cursor: pointer;
+        padding: 3px 6px;
+        border-radius: 4px;
+
+        &:hover {
+          background: rgba(239, 68, 68, 0.1);
+        }
+      }
+    }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   DEEP DARK MODE OVERRIDES (Rule 21: Zero White Controls in Dark Mode)
+   ═══════════════════════════════════════════════════════════════════════════ */
+:host-context(body.dark-mode),
+:host(.dark-mode),
+::ng-deep body.dark-mode .sutram-default-filter-dialog {
+  .p-dialog-content {
+    background: #0f172a !important;
+    color: #f8fafc !important;
+  }
+
+  .default-filter-body {
+    .security-banner {
+      background: rgba(245, 158, 11, 0.12) !important;
+      border-color: rgba(245, 158, 11, 0.4) !important;
+      .banner-text {
+        color: #fef3c7 !important;
+      }
+    }
+
+    .create-filter-card {
+      background: #1e293b !important;
+      border-color: #334155 !important;
+
+      .form-title {
+        color: #f8fafc !important;
+      }
+
+      .form-field {
+        .field-label {
+          color: #cbd5e1 !important;
+        }
+
+        input {
+          background: #0f172a !important;
+          color: #f8fafc !important;
+          border-color: #334155 !important;
+          &::placeholder {
+            color: #64748b !important;
+          }
+        }
+      }
+
+      .form-toggles-row {
+        .toggle-wrap {
+          color: #e2e8f0 !important;
+        }
+      }
+    }
+
+    .registered-filters-section {
+      .section-title {
+        color: #f8fafc !important;
+      }
+
+      .no-filters-empty {
+        background: #1e293b !important;
+        border-color: #334155 !important;
+      }
+
+      .filters-table-wrap {
+        border-color: #334155 !important;
+
+        .expr-code {
+          color: #818cf8 !important;
+        }
+
+        .badge-toggle-btn {
+          background: #0f172a !important;
+          color: #94a3b8 !important;
+          border-color: #334155 !important;
+        }
+      }
+    }
+  }
+}

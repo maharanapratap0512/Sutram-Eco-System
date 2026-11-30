@@ -1,0 +1,212 @@
+<!-- filter-wizard.component.html -->
+<div class="filter-wizard-container" [class.dark-mode]="isDarkMode">
+  <!-- 1. WIZARD TOOLBAR -->
+  <div class="wizard-toolbar">
+    <div class="toolbar-left">
+      <div class="column-search-wrap">
+        <i class="pi pi-search search-icon"></i>
+        <input
+          type="text"
+          class="p-inputtext p-inputtext-sm column-search-input"
+          placeholder="Filter columns... (e.g. amount, date, city)"
+          [(ngModel)]="columnSearchFilter" />
+        <button
+          *ngIf="columnSearchFilter"
+          type="button"
+          class="btn-clear-search"
+          (click)="columnSearchFilter = ''">
+          <i class="pi pi-times"></i>
+        </button>
+      </div>
+
+      <div class="active-only-toggle">
+        <label class="d-flex align-items-center gap-1 cursor-pointer text-xs">
+          <input
+            type="checkbox"
+            [(ngModel)]="showOnlyActiveFilters" />
+          <span>Active Filters Only ({{ computedActiveCount }})</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="toolbar-right">
+      <!-- Admin Default Filters / Partitioning Button -->
+      <button
+        type="button"
+        class="btn-wizard-action btn-wizard-secondary"
+        (click)="openDefaultFiltersModal.emit()"
+        title="Configure Superior Default Filters (Security & Row Partitioning)">
+        <i class="pi pi-shield text-warning"></i>
+        <span>Default Partitioning</span>
+      </button>
+
+      <!-- Clear All Filters Button -->
+      <button
+        type="button"
+        class="btn-wizard-action btn-wizard-secondary"
+        [disabled]="computedActiveCount === 0"
+        (click)="onClearAllClick()"
+        title="Reset all column filters">
+        <i class="pi pi-filter-slash"></i>
+        <span>Clear All ({{ computedActiveCount }})</span>
+      </button>
+
+      <!-- Apply Filters Button -->
+      <button
+        type="button"
+        class="btn-wizard-action btn-wizard-primary"
+        (click)="onApplyClick()"
+        title="Apply all filled criteria to sheet data">
+        <i class="pi pi-check"></i>
+        <span>Apply Filters</span>
+      </button>
+
+      <!-- Close Workbench Button -->
+      <button
+        type="button"
+        class="btn-wizard-close"
+        (click)="close.emit()"
+        title="Close Filter Wizard">
+        <i class="pi pi-times"></i>
+      </button>
+    </div>
+  </div>
+
+  <!-- 1.5 GLOBAL TABLE SEARCH BAR (Searches all columns & FK references) -->
+  <div class="wizard-global-search-bar">
+    <div class="global-search-inner">
+      <i class="pi pi-search global-search-icon"></i>
+      <input
+        type="text"
+        class="p-inputtext p-inputtext-sm global-search-input"
+        placeholder="Universal table search... (Searches all columns & foreign key references like item, mm, pbk)"
+        [(ngModel)]="globalSearchTerm"
+        (keyup.enter)="onApplyClick()" />
+      <button
+        *ngIf="globalSearchTerm"
+        type="button"
+        class="btn-clear-global"
+        (click)="globalSearchTerm = ''"
+        title="Clear search">
+        <i class="pi pi-times"></i>
+      </button>
+    </div>
+  </div>
+
+  <!-- 2. RESPONSIVE COLUMNS FORM GRID -->
+  <div class="wizard-grid-scrollable">
+    <div class="columns-form-grid" *ngIf="filteredCards.length > 0; else noColumnsFound">
+      <div
+        *ngFor="let card of filteredCards"
+        class="column-filter-card"
+        [class.has-filter]="isCriterionActive(card)">
+
+        <!-- Card Header: Column Name, Data Type & Clear button -->
+        <div class="card-header">
+          <div class="header-left">
+            <span class="column-title" [title]="card.column">{{ card.label }}</span>
+            <span class="column-name-muted">({{ card.column }})</span>
+          </div>
+          <div class="header-right">
+            <span class="type-badge" [attr.data-type]="card.type">{{ card.type }}</span>
+            <button
+              *ngIf="isCriterionActive(card)"
+              type="button"
+              class="btn-card-clear"
+              (click)="clearSingleCriterion(card)"
+              title="Clear this filter">
+              <i class="pi pi-times"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Card Body: Operator & Value Inputs -->
+        <div class="card-body">
+          <!-- Text Type Control -->
+          <ng-container *ngIf="card.type === 'text'">
+            <div class="control-row">
+              <select class="operator-select" [(ngModel)]="card.operator">
+                <option *ngFor="let op of textOperators" [value]="op.value">{{ op.label }}</option>
+              </select>
+              <input
+                type="text"
+                class="p-inputtext p-inputtext-sm val-input"
+                placeholder="Value (or v1, v2)"
+                [(ngModel)]="card.value"
+                (keyup.enter)="onApplyClick()" />
+            </div>
+          </ng-container>
+
+          <!-- Number Type Control -->
+          <ng-container *ngIf="card.type === 'number'">
+            <div class="control-row">
+              <select class="operator-select" [(ngModel)]="card.operator">
+                <option *ngFor="let op of numberOperators" [value]="op.value">{{ op.label }}</option>
+              </select>
+
+              <div *ngIf="card.operator === 'range'" class="range-inputs-wrap">
+                <input
+                  type="number"
+                  class="p-inputtext p-inputtext-sm range-input"
+                  placeholder="Min"
+                  [(ngModel)]="card.minValue"
+                  (keyup.enter)="onApplyClick()" />
+                <span class="range-sep">to</span>
+                <input
+                  type="number"
+                  class="p-inputtext p-inputtext-sm range-input"
+                  placeholder="Max"
+                  [(ngModel)]="card.maxValue"
+                  (keyup.enter)="onApplyClick()" />
+              </div>
+
+              <input
+                *ngIf="card.operator !== 'range'"
+                type="number"
+                class="p-inputtext p-inputtext-sm val-input"
+                placeholder="Value"
+                [(ngModel)]="card.value"
+                (keyup.enter)="onApplyClick()" />
+            </div>
+          </ng-container>
+
+          <!-- Date Type Control -->
+          <ng-container *ngIf="card.type === 'date'">
+            <div class="control-row date-row">
+              <input
+                type="date"
+                class="p-inputtext p-inputtext-sm date-input"
+                [(ngModel)]="card.fromDate"
+                title="From date" />
+              <span class="range-sep">to</span>
+              <input
+                type="date"
+                class="p-inputtext p-inputtext-sm date-input"
+                [(ngModel)]="card.toDate"
+                title="To date" />
+            </div>
+          </ng-container>
+
+          <!-- Boolean Type Control -->
+          <ng-container *ngIf="card.type === 'boolean'">
+            <div class="control-row">
+              <select class="operator-select" [(ngModel)]="card.value">
+                <option value="">Any (सभी)</option>
+                <option value="1">Yes / True (हाँ / 1)</option>
+                <option value="0">No / False (नहीं / 0)</option>
+              </select>
+            </div>
+          </ng-container>
+        </div>
+      </div>
+    </div>
+
+    <!-- Empty search template -->
+    <ng-template #noColumnsFound>
+      <div class="no-columns-empty">
+        <i class="pi pi-filter text-muted mb-2" style="font-size: 1.5rem;"></i>
+        <p class="text-xs text-muted mb-0">No columns match "{{ columnSearchFilter }}"</p>
+      </div>
+    </ng-template>
+  </div>
+</div>

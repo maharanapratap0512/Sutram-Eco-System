@@ -102,65 +102,103 @@ function requireMasterAuth({ allowLan = false } = {}) {
 async function requireProjectAuth(req, res, next) {
   try {
     const projectToken = extractBearerOrHeader(req, 'x-project-token');
-    if (!projectToken) {
-      return res.status(401).json({
-        success: false,
-        code: 'PROJECT_AUTH_REQUIRED',
-        error: 'Project login required. Please sign in to open this workspace.'
-      });
-    }
+    const masterToken = extractBearerOrHeader(req, 'x-master-token');
 
-    const claims = projectManager.sessionManager.verifyToken(projectToken, 'project');
-    if (!claims) {
-      return res.status(401).json({
-        success: false,
-        code: 'PROJECT_TOKEN_INVALID',
-        error: 'Project session expired or invalid. Please sign in again.'
-      });
-    }
+    // 1. Authenticate via explicit Project Session Token
+    if (projectToken) {
+      const claims = projectManager.sessionManager.verifyToken(projectToken, 'project');
+      if (claims) {
+        const requestedSlug = req?.query?.project || req?.headers?.['x-project-slug'] || req?.headers?.['x-project-id'] || claims.slug;
+        const activeProjectInfo = await projectManager.getProject(requestedSlug);
+        if (activeProjectInfo && activeProjectInfo.project?.project_slug === claims.slug) {
+          const { engine } = activeProjectInfo;
+          const liveUser = engine.auth ? await engine.auth.getUserByIdOrUsername(claims.uid) : null;
+          if (liveUser && liveUser.active !== 0) {
+            const rights = engine.auth ? await engine.auth.getUserRights(liveUser._id) : [];
+            req.activeProjectInfo = activeProjectInfo;
+            req.projectUser = liveUser;
+            req.projectRights = rights;
+            req.unmaskedCols = new Set();
 
-    const requestedSlug = req?.query?.project || req?.headers?.['x-project-slug'] || req?.headers?.['x-project-id'] || claims.slug;
-    const activeProjectInfo = await projectManager.getProject(requestedSlug);
-    if (!activeProjectInfo || activeProjectInfo.project?.project_slug !== claims.slug) {
-      return res.status(401).json({
-        success: false,
-        code: 'PROJECT_TOKEN_MISMATCH',
-        error: 'Project session token does not match the active project.'
-      });
-    }
+            const unmaskHeader = req.headers['x-unmask-tokens'] || req.headers['x-unmask-token'];
+            if (unmaskHeader) {
+              const tokenList = String(unmaskHeader).split(',').map(s => s.trim()).filter(Boolean);
+              for (const tok of tokenList) {
+                const uClaims = projectManager.sessionManager.verifyToken(tok, 'unmask');
+                if (uClaims && uClaims.slug === claims.slug && Number(uClaims.uid) === Number(liveUser._id) && uClaims.column) {
+                  req.unmaskedCols.add(uClaims.column);
+                }
+              }
+            }
 
-    const { engine } = activeProjectInfo;
-    const liveUser = engine.auth ? await engine.auth.getUserByIdOrUsername(claims.uid) : null;
-    if (!liveUser || liveUser.active === 0) {
-      return res.status(401).json({
-        success: false,
-        code: 'PROJECT_USER_INVALID',
-        error: 'User account is inactive or missing in this project.'
-      });
-    }
+            if (projectManager.activeProjectSlug !== activeProjectInfo.project.project_slug) {
+              projectManager.activeProjectSlug = activeProjectInfo.project.project_slug;
+            }
 
-    const rights = engine.auth ? await engine.auth.getUserRights(liveUser._id) : [];
-    req.activeProjectInfo = activeProjectInfo;
-    req.projectUser = liveUser;
-    req.projectRights = rights;
-    req.unmaskedCols = new Set();
-
-    const unmaskHeader = req.headers['x-unmask-tokens'] || req.headers['x-unmask-token'];
-    if (unmaskHeader) {
-      const tokenList = String(unmaskHeader).split(',').map(s => s.trim()).filter(Boolean);
-      for (const tok of tokenList) {
-        const uClaims = projectManager.sessionManager.verifyToken(tok, 'unmask');
-        if (uClaims && uClaims.slug === claims.slug && Number(uClaims.uid) === Number(liveUser._id) && uClaims.column) {
-          req.unmaskedCols.add(uClaims.column);
+            return next();
+          }
         }
       }
     }
 
-    if (projectManager.activeProjectSlug !== activeProjectInfo.project.project_slug) {
-      projectManager.activeProjectSlug = activeProjectInfo.project.project_slug;
+    // 2. Authenticate via Master Workspace Token (Superadmin / Admin accessing project)
+    if (masterToken) {
+      const masterClaims = projectManager.sessionManager.verifyToken(masterToken, 'master');
+      if (masterClaims) {
+        const masterUser = projectManager.getMasterUserById(masterClaims.uid);
+        if (masterUser && masterUser.active !== 0) {
+          const requestedSlug = req?.query?.project || req?.headers?.['x-project-slug'] || req?.headers?.['x-project-id'] || projectManager.activeProjectSlug || projectManager.getDefaultProjectSlug();
+          const activeProjectInfo = await projectManager.getProject(requestedSlug);
+          if (activeProjectInfo) {
+            req.activeProjectInfo = activeProjectInfo;
+            req.projectUser = {
+              _id: masterUser._id,
+              username: masterUser.username,
+              display_name: masterUser.display_name,
+              role: 'admin',
+              active: 1
+            };
+            req.projectRights = [];
+            req.unmaskedCols = new Set();
+
+            if (projectManager.activeProjectSlug !== activeProjectInfo.project?.project_slug) {
+              projectManager.activeProjectSlug = activeProjectInfo.project?.project_slug;
+            }
+
+            return next();
+          }
+        }
+      }
     }
 
-    return next();
+    // 3. Fallback: Authenticate via LAN share token
+    const lanToken = extractBearerOrHeader(req, 'x-lan-token');
+    if (lanToken) {
+      const lanClaims = sutramLan.security.verifyToken(lanToken);
+      if (lanClaims) {
+        const requestedSlug = req?.query?.project || req?.headers?.['x-project-slug'] || req?.headers?.['x-project-id'] || projectManager.activeProjectSlug || projectManager.getDefaultProjectSlug();
+        const activeProjectInfo = await projectManager.getProject(requestedSlug);
+        if (activeProjectInfo) {
+          req.activeProjectInfo = activeProjectInfo;
+          req.projectUser = {
+            _id: 9999,
+            username: 'lan_user',
+            display_name: 'LAN User',
+            role: lanClaims.role || 'user',
+            active: 1
+          };
+          req.projectRights = [];
+          req.unmaskedCols = new Set();
+          return next();
+        }
+      }
+    }
+
+    return res.status(401).json({
+      success: false,
+      code: 'PROJECT_AUTH_REQUIRED',
+      error: 'Project login required. Please sign in to open this workspace.'
+    });
   } catch (err) {
     return res.status(401).json({
       success: false,
@@ -1528,7 +1566,86 @@ app.use(['/_sutram/vision', '/api/_sutram/vision', '/api/sutram/vision'], requir
 });
 
 // ─────────────────────────────────────────────────────────────
-// 8. Dynamic Project Core SutramEngine CRUD REST APIs
+// 8. Universal Search & Filter Engine REST APIs (SearchManager)
+// ─────────────────────────────────────────────────────────────
+const SearchManager = require('./src/SearchManager');
+const searchManager = new SearchManager(projectManager);
+
+// POST /api/_sutram/search/omni - Universal Project Search (Spotlight Ctrl+K)
+app.post(['/api/_sutram/search/omni', '/_sutram/search/omni'], requireProjectAuth, async (req, res) => {
+  try {
+    const slug = req.activeProjectInfo?.project?.project_slug || getRequestProjectSlug(req);
+    const { query, limitPerTable, offsetPerTable, limit } = req.body || {};
+    const userContext = req.projectUser || null;
+
+    const result = await searchManager.searchOmni({
+      projectSlug: slug,
+      query: String(query || '').trim(),
+      userContext,
+      limitPerTable: parseInt(limitPerTable || limit, 10) || 15,
+      offsetPerTable: parseInt(offsetPerTable, 10) || 0
+    });
+
+    res.json({ success: true, result });
+  } catch (err) {
+    console.error('[sutramServer] /api/_sutram/search/omni error:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/_sutram/search/columns - Get searchable columns across tables for @ autocomplete
+app.get(['/api/_sutram/search/columns', '/_sutram/search/columns'], requireProjectAuth, async (req, res) => {
+  try {
+    const slug = req.activeProjectInfo?.project?.project_slug || getRequestProjectSlug(req);
+    const columns = await searchManager.getSearchableColumns(slug);
+    res.json({ success: true, result: columns });
+  } catch (err) {
+    console.error('[sutramServer] /api/_sutram/search/columns error:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/_sutram/schema/filters/:table - Get table filters
+app.get(['/api/_sutram/schema/filters/:table', '/_sutram/schema/filters/:table'], requireProjectAuth, async (req, res) => {
+  try {
+    const slug = req.activeProjectInfo?.project?.project_slug || getRequestProjectSlug(req);
+    const tableName = req.params.table;
+    const filters = await searchManager.getTableFilters(slug, tableName);
+    res.json({ success: true, result: filters });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/_sutram/schema/filters/:table - Save or update table filter
+app.post(['/api/_sutram/schema/filters/:table', '/_sutram/schema/filters/:table'], requireProjectAuth, async (req, res) => {
+  try {
+    const slug = req.activeProjectInfo?.project?.project_slug || getRequestProjectSlug(req);
+    const tableName = req.params.table;
+    const filterData = req.body || {};
+    const user = req.projectUser || null;
+    const result = await searchManager.saveTableFilter(slug, tableName, filterData, user);
+    res.json({ success: true, result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// DELETE /api/_sutram/schema/filters/:table/:id - Delete table filter
+app.delete(['/api/_sutram/schema/filters/:table/:id', '/_sutram/schema/filters/:table/:id'], requireProjectAuth, async (req, res) => {
+  try {
+    const slug = req.activeProjectInfo?.project?.project_slug || getRequestProjectSlug(req);
+    const filterId = req.params.id;
+    const user = req.projectUser || null;
+    const result = await searchManager.deleteTableFilter(slug, filterId, user);
+    res.json({ success: true, result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// 9. Dynamic Project Core SutramEngine CRUD REST APIs
 // ─────────────────────────────────────────────────────────────
 app.use('/api', async (req, res, next) => {
   // Let system diagnostics and server-level _sutram namespaces pass through cleanly;
@@ -1537,7 +1654,7 @@ app.use('/api', async (req, res, next) => {
     req.path === '/' ||
     req.path === '/status' ||
     req.path === '/health' ||
-    /^\/_sutram\/(master|auth|reminders|excel|vision|lan|update)(\/|$)/.test(req.path)
+    /^\/_sutram\/(master|auth|reminders|excel|vision|lan|update|search|schema\/filters)(\/|$)/.test(req.path)
   ) {
     return next();
   }

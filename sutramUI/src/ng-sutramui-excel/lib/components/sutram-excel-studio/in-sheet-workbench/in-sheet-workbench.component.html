@@ -3,10 +3,10 @@
   <div class="workbench-header">
     <div class="workbench-title-group">
       <i class="pi"
-         [ngClass]="tool === 'ui_sutras' ? 'pi-calculator text-primary' : (tool === 'db_triggers' ? 'pi-bolt text-warning' : 'pi-bell text-warning')"
+         [ngClass]="tool === 'ui_sutras' ? 'pi-calculator text-primary' : (tool === 'db_triggers' ? 'pi-bolt text-warning' : (tool === 'filter_wizard' ? 'pi-filter text-info' : 'pi-bell text-warning'))"
          style="font-size: 15px;"></i>
       <span class="workbench-title">
-        {{ tool === 'ui_sutras' ? 'UI सूत्र विन्यास (Reactive Formulas)' : (tool === 'db_triggers' ? 'बैकएंड डेटाबेस ट्रिगर्स (Server Triggers)' : 'स्मार्ट अनुस्मारक एवं वॉचडॉग (Smart Reminders & Watchdog)') }}
+        {{ tool === 'ui_sutras' ? 'UI सूत्र विन्यास (Reactive Formulas)' : (tool === 'db_triggers' ? 'बैकएंड डेटाबेस ट्रिगर्स (Server Triggers)' : (tool === 'filter_wizard' ? 'स्मार्ट फ़िल्टर विज़ार्ड (Filter Wizard)' : 'स्मार्ट अनुस्मारक एवं वॉचडॉग (Smart Reminders & Watchdog)')) }}
       </span>
       <span class="sheet-target-badge">
         <i class="pi pi-table me-1"></i>{{ tableTitle || tableName || 'तालिका' }}
@@ -755,5 +755,21 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- ── 4. FILTER WIZARD WORKBENCH ── -->
+  <div *ngIf="tool === 'filter_wizard'" class="workbench-body filter-wizard-body" style="padding: 0;">
+    <sutram-filter-wizard
+      [isDarkMode]="isDarkMode"
+      [tableName]="tableName"
+      [tableTitle]="tableTitle"
+      [columns]="visibleHeaders.length > 0 ? visibleHeaders : currentTableColumns"
+      [activeFiltersCount]="activeFiltersCount"
+      [rawQuery]="activeFilterRawQuery"
+      (applyFilters)="applyFilterWizard.emit($event)"
+      (clearFilters)="clearFilterWizard.emit()"
+      (openDefaultFiltersModal)="openDefaultFiltersModal.emit()"
+      (close)="onCloseClick()">
+    </sutram-filter-wizard>
   </div>
 </div>

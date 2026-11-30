@@ -274,19 +274,46 @@
 
         <div class="ribbon-v-sep"></div>
 
-        <!-- Section: Sort & Filter -->
+        <!-- Section: Search & Filter -->
         <div class="ribbon-group">
           <div class="ribbon-group-items">
-            <button class="ribbon-tool-btn" [class.active]="state.filtersEnabled()" (click)="state.toggleFiltersEnabled()" title="Toggle Filters">
-              <i class="pi pi-filter"></i>
-              <span class="ribbon-tool-lbl">Filters</span>
+            <button class="ribbon-tool-btn"
+                    (click)="openOmniSearch()"
+                    title="Spotlight Omni-Search across all project tables (Ctrl+K)">
+              <i class="pi pi-search" style="color: #6366f1;"></i>
+              <span class="ribbon-tool-lbl">Omni Search</span>
             </button>
+
+            <!-- Unified Filter Button: Main toggles Column Filters (On/Off), Arrow opens Advance Filter Wizard -->
+            <div class="ribbon-tool-split-btn"
+                 [class.active]="state.filtersEnabled() || activeInSheetTool === 'filter_wizard'"
+                 [class.filter-active]="state.filtersEnabled()"
+                 [class.wizard-active]="activeInSheetTool === 'filter_wizard'">
+              <button class="ribbon-split-main"
+                      [class.active]="state.filtersEnabled()"
+                      (click)="state.toggleFiltersEnabled()"
+                      title="Toggle Column Filter Row (On/Off)">
+                <i class="pi pi-filter" [style.color]="state.filtersEnabled() ? '#0284c7' : ''"></i>
+                <span class="ribbon-tool-lbl">Filters</span>
+              </button>
+              <button class="ribbon-split-arrow"
+                      [class.active]="activeInSheetTool === 'filter_wizard'"
+                      (click)="toggleInSheetTool('filter_wizard')"
+                      [disabled]="!isCurrentSheetTable"
+                      title="Advance Filter Wizard: Structured multi-criteria form without horizontal scrolling">
+                <i class="pi pi-chevron-down"></i>
+                <span *ngIf="activeFilterCriteriaCount > 0" class="split-arrow-badge" title="{{ activeFilterCriteriaCount }} active advance criteria">
+                  {{ activeFilterCriteriaCount }}
+                </span>
+              </button>
+            </div>
+
             <button class="ribbon-tool-btn" [class.active]="state.sortingEnabled()" (click)="state.toggleSortingEnabled()" title="Toggle Sorting">
               <i class="pi pi-sort-alt"></i>
               <span class="ribbon-tool-lbl">Sorting</span>
             </button>
           </div>
-          <span class="ribbon-group-name">Sort & Filter</span>
+          <span class="ribbon-group-name">Search & Filter</span>
         </div>
 
         <div class="ribbon-v-sep"></div>
@@ -464,6 +491,21 @@
             </button>
           </div>
           <span class="ribbon-group-name">DISPLAY</span>
+        </div>
+
+        <div class="ribbon-v-sep" *ngIf="isCurrentSheetTable"></div>
+
+        <!-- Section: Superior Default Filters (Security & Row Partitioning) -->
+        <div class="ribbon-group" *ngIf="isCurrentSheetTable && isAdmin">
+          <div class="ribbon-group-items">
+            <button class="ribbon-tool-btn"
+                    (click)="openDefaultFiltersModal()"
+                    title="Superior Default Filters: Security & Row Partitioning">
+              <i class="pi pi-shield" style="color: #f59e0b;"></i>
+              <span class="ribbon-tool-lbl">Default Filters</span>
+            </button>
+          </div>
+          <span class="ribbon-group-name">DEFAULT FILTERS</span>
         </div>
 
         <div class="ribbon-v-sep" *ngIf="isCurrentSheetTable"></div>
@@ -879,6 +921,8 @@
                                [visibleHeaders]="visibleHeaders"
                                [reminderRulesList]="reminderRulesList"
                                [isSavingReminderRule]="isSavingReminderRule"
+                               [activeFiltersCount]="activeFilterCriteriaCount"
+                               [activeFilterRawQuery]="activeFilterRawQuery"
                                (close)="closeInSheetWorkbench()"
                                (addUiSutra)="onWorkbenchAddUiSutra($event)"
                                (removeUiSutra)="removeUiSutra($event)"
@@ -889,7 +933,10 @@
                                (updateReminderRule)="onWorkbenchUpdateReminderRule($event)"
                                (deleteReminderRule)="onWorkbenchDeleteReminderRule($event)"
                                (evaluateAllReminders)="triggerReminderEvaluation()"
-                               (openFullSheet)="openRemindersSheet()">
+                               (openFullSheet)="openRemindersSheet()"
+                               (applyFilterWizard)="onApplyFilterWizard($event)"
+                               (clearFilterWizard)="onClearFilterWizard()"
+                               (openDefaultFiltersModal)="openDefaultFiltersModal()">
     </sutram-in-sheet-workbench>
 
     <!-- Dedicated Reminder Results Sheet Canvas (Universal Alert Results Dashboard) -->
@@ -1540,6 +1587,25 @@
       </div>
     </div>
   </ng-template>
+
+  <!-- Universal Omni-Search Spotlight Modal (Ctrl+K) -->
+  <sutram-omni-search
+    [(visible)]="showOmniSearchModal"
+    [isDarkMode]="isDarkMode"
+    [availableTables]="tablesList"
+    (selectResult)="onOmniSearchResultSelected($event)">
+  </sutram-omni-search>
+
+  <!-- Superior Default Filter / Partitioning Dialog -->
+  <sutram-default-filter-dialog
+    [(visible)]="showDefaultFilterModal"
+    [isDarkMode]="isDarkMode"
+    [tableName]="currentActiveTableName"
+    [tableTitle]="currentActiveSheetTitle"
+    [isAdmin]="isAdmin"
+    [currentUser]="'admin'"
+    (filtersChanged)="onSuperiorFiltersChanged()">
+  </sutram-default-filter-dialog>
 
 </div>
 

@@ -22,18 +22,7 @@ import { ProjectContextService } from '../services/project-context.service';
 
 @Injectable()
 export class ProjectHttpInterceptor implements HttpInterceptor {
-  private projectService?: ProjectContextService;
-
   constructor(private injector: Injector) {}
-
-  private getProjectService(): ProjectContextService | null {
-    if (!this.projectService) {
-      try {
-        this.projectService = this.injector.get(ProjectContextService);
-      } catch {}
-    }
-    return this.projectService || null;
-  }
 
   intercept(request: HttpRequest<unknown>, next: HttpHandler): Observable<HttpEvent<unknown>> {
     let activeSlug: string | undefined;
@@ -43,50 +32,32 @@ export class ProjectHttpInterceptor implements HttpInterceptor {
     let lanToken: string | undefined;
     let unmaskTokens: string[] = [];
 
-    const svc = this.getProjectService();
-    if (svc) {
-      activeSlug = svc.activeProject?.project_slug;
-      masterUsername = svc.activeMasterUser?.username;
-      masterToken = svc.getMasterToken();
-      lanToken = svc.getLanToken();
-      if (activeSlug) {
-        projectToken = svc.getProjectToken(activeSlug);
-        unmaskTokens = svc.getUnmaskTokens(activeSlug);
+    // Read directly from browser-tab / window-scoped sessionStorage
+    // (Decoupled from ProjectContextService to prevent circular DI with HttpClient / HttpXsrfTokenExtractor)
+    try {
+      const raw = sessionStorage.getItem('sutram_active_project');
+      if (raw) {
+        activeSlug = JSON.parse(raw)?.project_slug;
       }
-    }
+    } catch {}
 
-    if (!activeSlug) {
-      try {
-        const raw = sessionStorage.getItem('sutram_active_project');
-        if (raw) {
-          activeSlug = JSON.parse(raw)?.project_slug;
-        }
-      } catch {}
-    }
+    try {
+      const rawU = sessionStorage.getItem('sutram_master_user');
+      if (rawU) {
+        masterUsername = JSON.parse(rawU)?.username;
+      }
+    } catch {}
 
-    if (!masterUsername) {
-      try {
-        const rawU = sessionStorage.getItem('sutram_master_user');
-        if (rawU) {
-          masterUsername = JSON.parse(rawU)?.username;
-        }
-      } catch {}
-    }
+    try {
+      masterToken = sessionStorage.getItem('sutram_master_token') || '';
+    } catch {}
 
-    if (!masterToken) {
-      try {
-        masterToken = sessionStorage.getItem('sutram_master_token') || '';
-      } catch {}
-    }
-
-    if (!lanToken) {
-      try {
-        lanToken = sessionStorage.getItem('sutram_lan_token') || '';
-      } catch {}
-    }
+    try {
+      lanToken = sessionStorage.getItem('sutram_lan_token') || '';
+    } catch {}
 
     const requestSlug = request.headers.get('x-project-slug') || activeSlug;
-    if (!projectToken && requestSlug) {
+    if (requestSlug) {
       try {
         const rawSessions = sessionStorage.getItem('sutram_project_sessions');
         if (rawSessions) {
@@ -94,9 +65,7 @@ export class ProjectHttpInterceptor implements HttpInterceptor {
           projectToken = parsed?.[requestSlug]?.token || '';
         }
       } catch {}
-    }
 
-    if (unmaskTokens.length === 0 && requestSlug) {
       try {
         const rawUnmask = sessionStorage.getItem('sutram_project_unmask_tokens');
         if (rawUnmask) {
@@ -153,14 +122,38 @@ export class ProjectHttpInterceptor implements HttpInterceptor {
     const modifiedReq = request.clone({ url: targetUrl, headers });
     return next.handle(modifiedReq).pipe(
       catchError((err: HttpErrorResponse) => {
-        if (err && err.status === 401 && svc) {
+        if (err && err.status === 401) {
           const code = String(err.error?.code || '');
           const isMasterLogin = targetUrl.includes('/_sutram/master/login');
           const isUnmaskVerify = targetUrl.includes('/_sutram/auth/verify-unmask');
           if (code.startsWith('MASTER_') && !isMasterLogin && !isProjectLoginCall) {
-            svc.logoutMasterUser();
+            try {
+              sessionStorage.removeItem('sutram_master_user');
+              sessionStorage.removeItem('sutram_master_token');
+            } catch {}
+            try {
+              const svc = this.injector.get(ProjectContextService, null, { optional: true });
+              svc?.logoutMasterUser();
+            } catch {}
           } else if (code.startsWith('PROJECT_') && requestSlug && !isProjectLoginCall && !isUnmaskVerify) {
-            svc.clearProjectAuth(requestSlug);
+            try {
+              const rawSessions = sessionStorage.getItem('sutram_project_sessions');
+              if (rawSessions) {
+                const parsed = JSON.parse(rawSessions);
+                delete parsed[requestSlug];
+                sessionStorage.setItem('sutram_project_sessions', JSON.stringify(parsed));
+              }
+              const rawUnmask = sessionStorage.getItem('sutram_project_unmask_tokens');
+              if (rawUnmask) {
+                const parsed = JSON.parse(rawUnmask);
+                delete parsed[requestSlug];
+                sessionStorage.setItem('sutram_project_unmask_tokens', JSON.stringify(parsed));
+              }
+            } catch {}
+            try {
+              const svc = this.injector.get(ProjectContextService, null, { optional: true });
+              svc?.clearProjectAuth(requestSlug);
+            } catch {}
           }
         }
         return throwError(() => err);

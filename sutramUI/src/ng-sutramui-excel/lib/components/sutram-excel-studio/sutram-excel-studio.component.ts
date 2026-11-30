@@ -414,7 +414,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   // Active Session Sheet Tabs (Rough & Favorites only)
   public sheetTabs: StudioSheetTab[] = [];
   public activeSheetId: string = 'rough_1';
-  public sheetWorkbooks: { [sheetId: string]: { rows: any[]; config?: SutramTableConfig; totalDbRecords?: number; loadedDbRecordCount?: number; deletedRowIds?: any[]; deletedRowsQueue?: any[]; allConfigColumns?: StudioConfigColumn[]; selectedColumnKeys?: Set<string>; inSheetTool?: 'ui_sutras' | 'db_triggers' | 'reminders' | null; frozenColKeys?: string[]; isHeaderFrozen?: boolean; originalSchemaOrder?: Map<string, number> } } = {};
+  public sheetWorkbooks: { [sheetId: string]: { rows: any[]; config?: SutramTableConfig; totalDbRecords?: number; loadedDbRecordCount?: number; deletedRowIds?: any[]; deletedRowsQueue?: any[]; allConfigColumns?: StudioConfigColumn[]; selectedColumnKeys?: Set<string>; inSheetTool?: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard' | null; frozenColKeys?: string[]; isHeaderFrozen?: boolean; originalSchemaOrder?: Map<string, number> } } = {};
 
   // ── Column & Header Freeze Panes State ────────────────────────
   public originalSchemaOrder = new Map<string, number>();
@@ -422,7 +422,11 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   public isHeaderFrozen: boolean = true;
 
   // ── In-Sheet Contextual Workbench & Security State ────────────
-  public activeInSheetTool: 'ui_sutras' | 'db_triggers' | 'reminders' | null = null;
+  public activeInSheetTool: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard' | null = null;
+  public showOmniSearchModal: boolean = false;
+  public showDefaultFilterModal: boolean = false;
+  public activeFilterCriteriaCount: number = 0;
+  public activeFilterRawQuery: string = '';
   public showVisionModal: boolean = false;
   public unmaskedColumnsSet: Set<string> = new Set<string>();
   public unmaskedCellsSet: Set<string> = new Set<string>();
@@ -5037,6 +5041,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       }
     }
 
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openOmniSearch();
+      return;
+    }
+
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') {
       event.preventDefault();
       event.stopPropagation();
@@ -5139,7 +5150,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  public toggleInSheetTool(tool: 'ui_sutras' | 'db_triggers' | 'reminders'): void {
+  public toggleInSheetTool(tool: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard'): void {
     if (this.activeInSheetTool === tool) {
       this.closeInSheetWorkbench();
       return;
@@ -5177,6 +5188,64 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     } else if (tool === 'reminders') {
       this.loadReminderRules();
     }
+    this.cdr.markForCheck();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // UNIVERSAL OMNI-SEARCH & FILTER WIZARD CONTROLS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  public openOmniSearch(): void {
+    this.showOmniSearchModal = true;
+    this.cdr.markForCheck();
+  }
+
+  public openDefaultFiltersModal(): void {
+    this.showDefaultFilterModal = true;
+    this.cdr.markForCheck();
+  }
+
+  public onOmniSearchResultSelected(event: { table: string; row: any; pk_val?: any; query?: string }): void {
+    if (!event || !event.table) return;
+    if (event.query) {
+      this.state.dbSearchQuery.set(event.query);
+      this.activeFilterRawQuery = event.query;
+      this.state.columnFilters.set({});
+      this.activeInSheetTool = 'filter_wizard';
+    }
+    this.openTableInSheet(event.table);
+    if (event.query) {
+      if (this.sheetWorkbooks[event.table]) {
+        this.sheetWorkbooks[event.table].inSheetTool = 'filter_wizard';
+      }
+      setTimeout(() => {
+        this.loadDataChunk(event.table, 0, 100, true);
+        this.cdr.markForCheck();
+      }, 100);
+    }
+    this.cdr.markForCheck();
+  }
+
+  public onApplyFilterWizard(event: { criteria: any[]; rawQuery: string }): void {
+    this.activeFilterCriteriaCount = event?.criteria?.length || 0;
+    this.activeFilterRawQuery = event?.rawQuery || '';
+    if (this.activeFilterRawQuery) {
+      this.state.dbSearchQuery.set(this.activeFilterRawQuery);
+    }
+    this.loadDataChunk(this.currentActiveTableName, 0, 100, true);
+    this.cdr.markForCheck();
+  }
+
+  public onClearFilterWizard(): void {
+    this.activeFilterCriteriaCount = 0;
+    this.activeFilterRawQuery = '';
+    this.state.dbSearchQuery.set('');
+    this.loadDataChunk(this.currentActiveTableName, 0, 100, true);
+    this.cdr.markForCheck();
+  }
+
+  public onSuperiorFiltersChanged(): void {
+    this.loadDataChunk(this.currentActiveTableName, 0, 100, true);
     this.cdr.markForCheck();
   }
 

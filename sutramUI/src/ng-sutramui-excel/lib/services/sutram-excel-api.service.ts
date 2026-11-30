@@ -596,4 +596,54 @@ export class SutramExcelApiService {
   public deleteTable(tableName: string): Observable<ApiResponse<any>> {
     return this.http.delete<ApiResponse<any>>(this.buildApiUrl(`/api/_sutram/schema/tables/${encodeURIComponent(tableName)}`));
   }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // UNIVERSAL OMNI-SEARCH & SUPERIOR FILTER ENGINE
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * POST /api/_sutram/search/omni
+   * Universal multi-table search using rich OmniQuery grammar syntax:
+   * e.g. `@col1,col2 val1, val2, "exact phrase", 100..500, >50, !exclude`
+   */
+  public omniSearch(query: string, options?: { limit?: number; tables?: string[] }): Observable<ApiResponse<any>> {
+    const payload = {
+      query: (query || '').trim(),
+      limit: options?.limit || 25,
+      tables: options?.tables || []
+    };
+    return this.http.post<ApiResponse<any>>(this.buildApiUrl('/api/_sutram/search/omni'), payload);
+  }
+
+  /**
+   * GET /api/_sutram/search/columns
+   * Discovers searchable columns across all tables in the active project for @ autocomplete suggestions
+   */
+  public getSearchableColumns(): Observable<ApiResponse<any>> {
+    return this.http.get<ApiResponse<any>>(this.buildApiUrl('/api/_sutram/search/columns'));
+  }
+
+  /**
+   * GET /api/_sutram/schema/filters/:tableName
+   * Fetches registered saved and superior default filters for a table
+   */
+  public getTableFilters(tableName: string): Observable<ApiResponse<any>> {
+    return this.http.get<ApiResponse<any>>(this.buildApiUrl(`/api/_sutram/schema/filters/${encodeURIComponent(tableName)}`));
+  }
+
+  /**
+   * POST /api/_sutram/schema/filters/:tableName
+   * Creates or updates a saved / superior default filter for a table
+   */
+  public saveTableFilter(tableName: string, filterData: any): Observable<ApiResponse<any>> {
+    return this.http.post<ApiResponse<any>>(this.buildApiUrl(`/api/_sutram/schema/filters/${encodeURIComponent(tableName)}`), filterData);
+  }
+
+  /**
+   * DELETE /api/_sutram/schema/filters/:tableName/:filterId
+   * Deletes a saved / default filter from the table
+   */
+  public deleteTableFilter(tableName: string, filterId: string | number): Observable<ApiResponse<any>> {
+    return this.http.delete<ApiResponse<any>>(this.buildApiUrl(`/api/_sutram/schema/filters/${encodeURIComponent(tableName)}/${encodeURIComponent(filterId)}`));
+  }
 }

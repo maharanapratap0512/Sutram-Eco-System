@@ -145,6 +145,333 @@ class MySQLBaseTable {
         };
     }
 
+    /**
+     * Executes a polymorphic rich search query against this table using Search AST.
+     * 
+     * @param {Object} searchSpec - Search AST from OmniQueryParser or structured criteria.
+     * @param {Object} [options]
+     * @param {number} [options.limit=25]
+     * @param {number} [options.offset=0]
+     * @param {boolean} [options.full=false]
+     * @returns {Promise<{ tableName: string, pkName: string, totalMatches: number, rows: any[], matchedColumns: string[] }>}
+     */
+    async search(searchSpec, { limit = 25, offset = 0, full = false } = {}) {
+        const { sqlCondition, params, matchedColumns } = this._compileSearchSpec(searchSpec);
+
+        if (!sqlCondition) {
+            return {
+                tableName: this.tableName,
+                pkName: this.pkName,
+                totalMatches: 0,
+                rows: [],
+                matchedColumns: []
+            };
+        }
+
+        const countSql = `SELECT COUNT(*) AS total FROM \`${this.tableName}\` WHERE ${sqlCondition}`;
+        const countRow = await this.adapter.get(countSql, params);
+        const totalMatches = countRow?.total || 0;
+
+        if (totalMatches === 0) {
+            return {
+                tableName: this.tableName,
+                pkName: this.pkName,
+                totalMatches: 0,
+                rows: [],
+                matchedColumns
+            };
+        }
+
+        const limitClause = `LIMIT ${parseInt(limit, 10) || 25} OFFSET ${parseInt(offset, 10) || 0}`;
+        const dataSql = `SELECT * FROM \`${this.tableName}\` WHERE ${sqlCondition} ${limitClause}`;
+        const rawRows = await this.adapter.all(dataSql, params);
+        const rows = full ? this.desanitizeAll(rawRows) : rawRows;
+
+        return {
+            tableName: this.tableName,
+            pkName: this.pkName,
+            totalMatches,
+            rows,
+            matchedColumns
+        };
+    }
+
+    /**
+     * Compiles Search AST into safe parameterized MySQL condition and bindings.
+     * @private
+     */
+    _compileSearchSpec(searchSpec) {
+        if (!searchSpec || typeof searchSpec !== 'object') {
+            return { sqlCondition: '', params: [], matchedColumns: [] };
+        }
+
+        const andClauses = [];
+        const params = [];
+        const matchedColsSet = new Set();
+        const availableCols = this.columns || {};
+        const colNames = Object.keys(availableCols);
+
+        // Helper to find real column by case-insensitive name or FK alias/table
+        const resolveCol = (name) => {
+            const lower = name.toLowerCase();
+            const direct = colNames.find(c => c.toLowerCase() === lower);
+            if (direct) return direct;
+            const withId = colNames.find(c => c.toLowerCase() === `${lower}_id`);
+            if (withId) return withId;
+            for (const c of colNames) {
+                const def = availableCols[c];
+                if (def?.as && def.as.toLowerCase() === lower) return c;
+                if (def?.ref) {
+                    const [refTbl] = def.ref.split('.');
+                    if (refTbl.toLowerCase() === lower) return c;
+                }
+            }
+            return null;
+        };
+
+        // 0. Process Enforced Spec from SuperiorFilterEnforcer
+        if (searchSpec.enforced && Array.isArray(searchSpec.clauses)) {
+            for (const clause of searchSpec.clauses) {
+                if (clause.type === 'ownership_filter') {
+                    const col = resolveCol(clause.column);
+                    if (col) {
+                        andClauses.push(`\`${this.tableName}\`.\`${col}\` ${clause.operator || '='} ?`);
+                        params.push(clause.value);
+                    }
+                } else if (clause.type === 'superior_default_filter') {
+                    if (Array.isArray(clause.rules)) {
+                        for (const r of clause.rules) {
+                            const col = resolveCol(r.field || r.column);
+                            if (col && r.value !== undefined) {
+                                if (r.operator === 'eq' || r.operator === '=') {
+                                    andClauses.push(`\`${this.tableName}\`.\`${col}\` = ?`);
+                                    params.push(r.value);
+                                } else if (r.operator === 'like') {
+                                    andClauses.push(`LOWER(CAST(\`${this.tableName}\`.\`${col}\` AS CHAR)) LIKE ?`);
+                                    params.push(`%${String(r.value).toLowerCase()}%`);
+                                }
+                            }
+                        }
+                    }
+                } else if (clause.type === 'user_search_criteria' && clause.criteria) {
+                    const subRes = this._compileSearchSpec(clause.criteria);
+                    if (subRes.sqlCondition) {
+                        andClauses.push(subRes.sqlCondition);
+                        params.push(...subRes.params);
+                        subRes.matchedColumns.forEach(c => matchedColsSet.add(c));
+                    }
+                }
+            }
+            return {
+                sqlCondition: andClauses.length > 0 ? andClauses.join(' AND ') : '',
+                params,
+                matchedColumns: Array.from(matchedColsSet)
+            };
+        }
+
+        // 1. Process columnFilters (Directives: @col1,col2 val1, val2, "exact")
+        if (Array.isArray(searchSpec.columnFilters)) {
+            for (const directive of searchSpec.columnFilters) {
+                const targetCols = (directive.columns || [])
+                    .map(c => resolveCol(c))
+                    .filter(Boolean);
+
+                if (targetCols.length === 0) {
+                    return { sqlCondition: '1=0', params: [], matchedColumns: [] };
+                }
+
+                targetCols.forEach(c => matchedColsSet.add(c));
+
+                const directiveOrClauses = [];
+                for (const col of targetCols) {
+                    for (const v of (directive.values || [])) {
+                        // A. Check FK descriptor condition if col is foreign key
+                        const fkRes = this._compileFkDescriptorCondition(col, v);
+                        if (fkRes) {
+                            directiveOrClauses.push(fkRes.clause);
+                            params.push(...fkRes.clauseParams);
+                        }
+
+                        // B. Check direct column value condition
+                        const { clause, clauseParams } = this._compileValueCondition(`\`${this.tableName}\`.\`${col}\``, v);
+                        if (clause) {
+                            directiveOrClauses.push(clause);
+                            params.push(...clauseParams);
+                        }
+                    }
+                }
+
+                if (directiveOrClauses.length > 0) {
+                    andClauses.push(`(${directiveOrClauses.join(' OR ')})`);
+                }
+            }
+        }
+
+        // 2. Process globalTerms (Unbound search terms across candidate columns)
+        if (Array.isArray(searchSpec.globalTerms) && searchSpec.globalTerms.length > 0) {
+            const searchableCols = colNames.filter(c => {
+                const def = availableCols[c];
+                const t = (def?.type || '').toLowerCase();
+                return t !== 'json' && !def?.hidden;
+            });
+            const fkCols = colNames.filter(c => availableCols[c]?.ref);
+
+            for (const gTerm of searchSpec.globalTerms) {
+                const gOrClauses = [];
+
+                // 2a. Direct column text match
+                for (const col of searchableCols) {
+                    const { clause, clauseParams } = this._compileValueCondition(`\`${this.tableName}\`.\`${col}\``, gTerm);
+                    if (clause) {
+                        gOrClauses.push(clause);
+                        params.push(...clauseParams);
+                        matchedColsSet.add(col);
+                    }
+                }
+
+                // 2b. Foreign key descriptor match (e.g. searching "fenugreek" matches aawak.item_id -> item)
+                for (const fkCol of fkCols) {
+                    const fkRes = this._compileFkDescriptorCondition(fkCol, gTerm);
+                    if (fkRes) {
+                        gOrClauses.push(fkRes.clause);
+                        params.push(...fkRes.clauseParams);
+                        matchedColsSet.add(fkCol);
+                    }
+                }
+
+                if (gOrClauses.length > 0) {
+                    andClauses.push(`(${gOrClauses.join(' OR ')})`);
+                }
+            }
+        }
+
+        // 3. Process Superior Clauses / Default Partition Filters
+        if (Array.isArray(searchSpec.superiorClauses)) {
+            for (const sClause of searchSpec.superiorClauses) {
+                if (sClause.column && resolveCol(sClause.column)) {
+                    const realCol = resolveCol(sClause.column);
+                    andClauses.push(`\`${this.tableName}\`.\`${realCol}\` ${sClause.operator || '='} ?`);
+                    params.push(sClause.value);
+                }
+            }
+        }
+
+        return {
+            sqlCondition: andClauses.join(' AND '),
+            params,
+            matchedColumns: Array.from(matchedColsSet)
+        };
+    }
+
+    /**
+     * Compiles an individual value token into parameterized MySQL snippet.
+     * @private
+     */
+    _compileValueCondition(escapedCol, valSpec) {
+        if (!valSpec || typeof valSpec !== 'object') return { clause: '', clauseParams: [] };
+
+        let clause = '';
+        const clauseParams = [];
+
+        switch (valSpec.type) {
+            case 'exact_phrase':
+            case 'token': {
+                const termStr = String(valSpec.value ?? '').trim();
+                if (!termStr) break;
+                const safeTerm = termStr.replace(/[%_\\]/g, '\\$&');
+                clause = `LOWER(CAST(${escapedCol} AS CHAR)) LIKE ?`;
+                clauseParams.push(`%${safeTerm.toLowerCase()}%`);
+                break;
+            }
+            case 'numeric_range': {
+                if (valSpec.min !== undefined && valSpec.max !== undefined) {
+                    clause = `CAST(${escapedCol} AS DECIMAL(15,4)) BETWEEN ? AND ?`;
+                    clauseParams.push(valSpec.min, valSpec.max);
+                }
+                break;
+            }
+            case 'numeric_comparison': {
+                const validOps = ['>', '<', '>=', '<=', '='];
+                const op = validOps.includes(valSpec.operator) ? valSpec.operator : '=';
+                clause = `CAST(${escapedCol} AS DECIMAL(15,4)) ${op} ?`;
+                clauseParams.push(valSpec.value);
+                break;
+            }
+        }
+
+        if (clause && valSpec.negated) {
+            clause = `NOT (${clause})`;
+        }
+
+        return { clause, clauseParams };
+    }
+
+    /**
+     * Compiles Foreign Key descriptor search condition for MySQL.
+     * Searches referenced entity's descriptive columns (names, codes, titles) via indexed subquery.
+     * 100% dynamic, universal schema introspection (Rule 12).
+     * @private
+     */
+    _compileFkDescriptorCondition(colName, valSpec) {
+        if (!colName || !this.columns || !this.columns[colName]) return null;
+        const colDef = this.columns[colName];
+        if (!colDef.ref || typeof colDef.ref !== 'string') return null;
+
+        const [refTable, refPk] = colDef.ref.split('.');
+        if (!refTable || !refPk || !this.schema || !this.schema[refTable]) return null;
+
+        const refMeta = this.schema[refTable];
+        const refCols = refMeta.columns || {};
+        const candidateCols = [];
+
+        // Dynamic candidate descriptor discovery:
+        // Priority 1: Any column explicitly in colDef.select
+        if (Array.isArray(colDef.select)) {
+            for (const c of colDef.select) {
+                if (c !== '*' && refCols[c] && !candidateCols.includes(c)) {
+                    candidateCols.push(c);
+                }
+            }
+        }
+
+        // Priority 2: Text/String/Name/Title/Code/Desc columns in referenced table
+        for (const [cName, cDef] of Object.entries(refCols)) {
+            if (cName === refPk || candidateCols.includes(cName)) continue;
+            if (cDef?.hidden || cDef?.type === 'password' || cDef?.type === 'json') continue;
+
+            const lower = cName.toLowerCase();
+            const type = (cDef?.type || '').toLowerCase();
+            const isTextType = type === 'string' || type === 'text' || type === 'varchar' || type === 'char';
+            const isNamePattern = lower.includes('name') || lower.includes('title') || lower.includes('desc') ||
+                                  lower.includes('code') || lower.includes('eng') || lower.includes('hin') ||
+                                  lower.includes('roman') || lower.endsWith('_no') || lower.endsWith('_num');
+
+            if (isTextType || isNamePattern) {
+                candidateCols.push(cName);
+            }
+        }
+
+        if (candidateCols.length === 0) return null;
+
+        const orSubClauses = [];
+        const clauseParams = [];
+
+        for (const c of candidateCols) {
+            const { clause, clauseParams: subParams } = this._compileValueCondition(`\`${c}\``, valSpec);
+            if (clause) {
+                orSubClauses.push(clause);
+                clauseParams.push(...subParams);
+            }
+        }
+
+        if (orSubClauses.length === 0) return null;
+
+        return {
+            clause: `\`${this.tableName}\`.\`${colName}\` IN (SELECT \`${refPk}\` FROM \`${refTable}\` WHERE (${orSubClauses.join(' OR ')}))`,
+            clauseParams
+        };
+    }
+
     // ─────────────────────────────────────────────────────────
     // SANITIZE / DESANITIZE — same as sutramCore
     // ─────────────────────────────────────────────────────────

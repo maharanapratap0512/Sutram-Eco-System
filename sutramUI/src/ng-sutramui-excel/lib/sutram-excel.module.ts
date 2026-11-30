@@ -9,7 +9,6 @@
 import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { HttpClientModule } from '@angular/common/http';
 
 // PrimeNG UI Modules
 import { TableModule } from 'primeng/table';
@@ -42,6 +41,9 @@ import { StudioColumnConfigComponent } from './components/sutram-excel-studio/st
 import { UnmaskDialogComponent } from './components/sutram-excel-studio/unmask-dialog/unmask-dialog.component';
 import { ReminderDialogComponent } from './components/sutram-excel-studio/reminder-dialog/reminder-dialog.component';
 import { TableDesignerDialogComponent } from './components/sutram-excel-studio/table-designer-dialog/table-designer-dialog.component';
+import { SutramOmniSearchComponent } from './components/sutram-omni-search/sutram-omni-search.component';
+import { FilterWizardComponent } from './components/sutram-excel-studio/in-sheet-workbench/filter-wizard/filter-wizard.component';
+import { DefaultFilterDialogComponent } from './components/sutram-excel-studio/default-filter-dialog/default-filter-dialog.component';
 
 // Services
 import { SutramExcelApiService } from './services/sutram-excel-api.service';
@@ -63,7 +65,10 @@ const COMPONENTS = [
   StudioColumnConfigComponent,
   UnmaskDialogComponent,
   ReminderDialogComponent,
-  TableDesignerDialogComponent
+  TableDesignerDialogComponent,
+  SutramOmniSearchComponent,
+  FilterWizardComponent,
+  DefaultFilterDialogComponent
 ];
 
 @NgModule({
@@ -71,7 +76,6 @@ const COMPONENTS = [
   imports: [
     CommonModule,
     FormsModule,
-    HttpClientModule,
     TableModule,
     DropdownModule,
     ButtonModule,

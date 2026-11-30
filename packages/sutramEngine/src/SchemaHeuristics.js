@@ -174,11 +174,13 @@ class SchemaHeuristics {
       const lower = c.toLowerCase();
       if (lower.includes('name')) score += 10;
       if (lower.includes('title')) score += 9;
-      if (lower.includes('code')) score += 8;
+      if (lower.includes('hin') || lower.includes('eng') || lower.includes('roman')) score += 9;
       if (lower.includes('label')) score += 7;
-      if (lower.includes('phone') || lower.includes('mobile')) score += 6;
-      if (lower.includes('city') || lower.includes('state')) score += 5;
-      if (lower.includes('type') || lower.includes('category')) score += 4;
+      if (lower.includes('code')) score += 6;
+      if (lower.includes('desc') || lower.includes('detail') || lower.includes('text')) score += 6;
+      if (lower.includes('phone') || lower.includes('mobile')) score += 5;
+      if (lower.includes('city') || lower.includes('state')) score += 4;
+      if (lower.includes('type') || lower.includes('category')) score += 3;
       return { name: c, score };
     });
 

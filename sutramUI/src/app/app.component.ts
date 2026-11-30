@@ -28,6 +28,15 @@ export class AppComponent implements OnInit, OnDestroy {
 
   @HostListener('window:keydown', ['$event'])
   public handleGlobalKeydown(event: KeyboardEvent): void {
+    // Universal Omni-Search Hotkey: Ctrl+K or Cmd+K
+    if ((event.ctrlKey || event.metaKey) && (event.key === 'k' || event.key === 'K')) {
+      event.preventDefault();
+      if (this.studioComponent) {
+        this.studioComponent.openOmniSearch();
+      }
+      return;
+    }
+
     // Omnipresent Emergency Reset Hotkey: Ctrl+Alt+R or Cmd+Alt+R, or Ctrl+Shift+R
     if (
       (event.ctrlKey || event.metaKey) &&

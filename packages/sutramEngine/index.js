@@ -92,5 +92,7 @@ module.exports = {
   AuthManager: require('./src/AuthManager'),
   SchemaHeuristics: require('./src/SchemaHeuristics'),
   ReminderManager: require('./src/ReminderManager'),
-  DatabaseAdopter: require('./src/DatabaseAdopter')
+  DatabaseAdopter: require('./src/DatabaseAdopter'),
+  OmniQueryParser: require('./src/search/OmniQueryParser'),
+  SuperiorFilterEnforcer: require('./src/search/SuperiorFilterEnforcer')
 };

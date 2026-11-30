@@ -1,7 +1,6 @@
 import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { HttpClientModule } from '@angular/common/http';
 
 // PrimeNG Modules
 import { DialogModule } from 'primeng/dialog';
@@ -41,7 +40,6 @@ const COMPONENTS = [
   imports: [
     CommonModule,
     FormsModule,
-    HttpClientModule,
     DialogModule,
     DropdownModule,
     ButtonModule,

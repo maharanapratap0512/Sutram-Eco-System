@@ -410,23 +410,33 @@ class Engine {
             }
         }
 
-        // 2. Multi-column text search matching text/name/code columns
+        // 2. Multi-column text search with rich OmniQuery AST & FK descriptor traversal
         if (q) {
-            const searchCols = Object.entries(tbl.columns || {})
-                .filter(([col, def]) => {
-                    const t = (def?.type || 'string').toLowerCase();
-                    return ['string', 'text', 'varchar'].includes(t) ||
-                        col.endsWith('_hin') || col.endsWith('_eng') ||
-                        col.includes('code') || col.includes('name');
-                })
-                .map(([col]) => col);
+            const OmniQueryParser = require('./search/OmniQueryParser');
+            if (typeof tbl._compileSearchSpec === 'function') {
+                const ast = OmniQueryParser.parse(q);
+                const { sqlCondition, params: searchParams } = tbl._compileSearchSpec(ast);
+                if (sqlCondition) {
+                    conditions.push(`(${sqlCondition})`);
+                    params.push(...searchParams);
+                }
+            } else {
+                const searchCols = Object.entries(tbl.columns || {})
+                    .filter(([col, def]) => {
+                        const t = (def?.type || 'string').toLowerCase();
+                        return ['string', 'text', 'varchar'].includes(t) ||
+                            col.endsWith('_hin') || col.endsWith('_eng') ||
+                            col.includes('code') || col.includes('name');
+                    })
+                    .map(([col]) => col);
 
-            if (searchCols.length > 0) {
-                const sConds = searchCols.map(c => {
-                    params.push(`%${q}%`);
-                    return `${qTbl}.${this.core.quoteId(c)} LIKE ?`;
-                });
-                conditions.push(`(${sConds.join(' OR ')})`);
+                if (searchCols.length > 0) {
+                    const sConds = searchCols.map(c => {
+                        params.push(`%${q}%`);
+                        return `${qTbl}.${this.core.quoteId(c)} LIKE ?`;
+                    });
+                    conditions.push(`(${sConds.join(' OR ')})`);
+                }
             }
         }
 
