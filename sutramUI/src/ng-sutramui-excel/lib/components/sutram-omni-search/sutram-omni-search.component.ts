@@ -252,18 +252,25 @@ export class SutramOmniSearchComponent implements OnInit, OnDestroy {
     }
   }
 
+  private getTablePriorityRank(tableName: string): number {
+    if (!Array.isArray(this.availableTables) || this.availableTables.length === 0) return Number.MAX_SAFE_INTEGER;
+    const idx = this.availableTables.findIndex(t => t.table === tableName);
+    return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER;
+  }
+
   private filterColumns(prefix: string): ColumnSuggestion[] {
     if (!this.searchableColumns || this.searchableColumns.length === 0) return [];
-    if (!prefix) {
-      return this.searchableColumns.slice(0, 16);
+    const candidates = !prefix
+      ? [...this.searchableColumns]
+      : this.searchableColumns.filter(c =>
+          c.column.toLowerCase().includes(prefix) ||
+          c.label.toLowerCase().includes(prefix) ||
+          c.table.toLowerCase().includes(prefix)
+        );
+    if (Array.isArray(this.availableTables) && this.availableTables.length > 0) {
+      candidates.sort((a, b) => this.getTablePriorityRank(a.table) - this.getTablePriorityRank(b.table));
     }
-    return this.searchableColumns
-      .filter(c =>
-        c.column.toLowerCase().includes(prefix) ||
-        c.label.toLowerCase().includes(prefix) ||
-        c.table.toLowerCase().includes(prefix)
-      )
-      .slice(0, 16);
+    return candidates.slice(0, 16);
   }
 
   /**
@@ -527,10 +534,13 @@ export class SutramOmniSearchComponent implements OnInit, OnDestroy {
       this.totalMatches = flattened.length;
     }
 
+    if (Array.isArray(this.availableTables) && this.availableTables.length > 0 && groups.length > 1) {
+      groups.sort((a, b) => this.getTablePriorityRank(a.table) - this.getTablePriorityRank(b.table));
+    }
+
     this.selectedTableFilter = 'ALL';
     this.groupedResults = groups;
-    this.flattenedResults = flattened;
-    this.selectedIndex = flattened.length > 0 ? 0 : -1;
+    this.rebuildFlattened();
   }
 
   /**

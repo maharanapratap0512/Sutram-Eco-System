@@ -409,13 +409,14 @@ function buildExcelRouter(sutramExcel) {
             const orderBy = validSortCol ? `${validSortCol} ${order}` : null;
             const scopedWhere = acc.ownFilter ? sutramExcel.engine.auth.applyOwnershipWhere(filterObj, acc.ownFilter) : filterObj;
 
-            // Pure delegation through sutramEngine -> sutramCore
+            // Pure delegation through sutramEngine.filters -> sutramCore
             const result = await sutramExcel.engine.search(tblName, search, {
                 where: scopedWhere,
                 limit,
                 offset,
                 full,
-                orderBy
+                orderBy,
+                userContext: req.projectUser || null
             });
 
             const safeRows = sutramExcel.engine.auth
@@ -473,8 +474,33 @@ function buildExcelRouter(sutramExcel) {
             }
 
             const scopedWhere = acc.ownFilter ? sutramExcel.engine.auth.applyOwnershipWhere({}, acc.ownFilter) : {};
-            const result = await Promise.resolve(sutramExcel.engine.distinct(tblName, validCol, { where: scopedWhere }));
+            const result = await Promise.resolve(sutramExcel.engine.distinct(tblName, validCol, {
+                where: scopedWhere,
+                userContext: req.projectUser || null
+            }));
             ok(res, result);
+        } catch (e) {
+            fail(res, e, 500);
+        }
+    });
+
+    // ── GET /references/:table ────────────────────────────────
+    // Dynamically returns tables with Foreign Keys referencing `:table` (RBAC-filtered, zero count overhead)
+    router.get('/references/:table', (req, res) => {
+        try {
+            const tblName = req.params.table;
+            const acc = checkTableAccess(req, res, tblName, 'view');
+            if (!acc.allowed) return;
+
+            const allRefs = sutramExcel.engine.filters.getReferencingTables(tblName, sutramExcel._configs || null);
+            const user = req.projectUser;
+            const rights = req.projectRights || [];
+
+            const allowedRefs = (user && sutramExcel.engine?.auth)
+                ? allRefs.filter(r => sutramExcel.engine.auth.getEffectiveRights(user, r.table, rights).can_view)
+                : allRefs;
+
+            ok(res, allowedRefs);
         } catch (e) {
             fail(res, e, 500);
         }

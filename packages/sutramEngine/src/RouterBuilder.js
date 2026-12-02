@@ -64,6 +64,7 @@ function buildRouter(engine) {
         let offset = null;
         let orderBy = null;
         let full = true;
+        let search = '';
 
         const PAGE_DEFAULT = 50;
 
@@ -77,6 +78,7 @@ function buildRouter(engine) {
             }
             if (key === '_order') { orderBy = val; continue; }
             if (key === '_full') { full = val !== 'false' && val !== '0'; continue; }
+            if (key === '_search') { search = String(val || '').trim(); continue; }
             // Server-level project selector query param — ignore unless table defines a 'project' column
             if (key === 'project' && !tbl?.columns?.project) continue;
             // Ignore cache-buster / unknown underscore params unless table defines them
@@ -92,7 +94,7 @@ function buildRouter(engine) {
             offset = (page - 1) * limit;
         }
 
-        return { where, limit, offset, orderBy, full };
+        return { where, limit, offset, orderBy, full, search };
     }
 
     // ─────────────────────────────────────────────────────────
@@ -185,7 +187,7 @@ function buildRouter(engine) {
     // ── CRUD ROUTES ───────────────────────────────────────────
     // ═════════════════════════════════════════════════════════
 
-    // GET /:table — getAll with query params
+    // GET /:table — unified search + getAll with query params & Superior Default Filter enforcement
     router.get('/:table', async (req, res, next) => {
         if (RESERVED.includes(req.params.table)) return next();
         const tbl = getTable(req.params.table, res, next);
@@ -195,22 +197,23 @@ function buildRouter(engine) {
             const acc = checkAccess(req, req.params.table, 'view');
             if (!acc.allowed) return fail(res, `Access Denied: cannot view "${req.params.table}"`, 403);
 
-            const { where, limit, offset, orderBy, full } = parseQuery(req.query, tbl);
+            const { where, limit, offset, orderBy, full, search } = parseQuery(req.query, tbl);
             const scopedWhere = acc.ownFilter ? engine.auth.applyOwnershipWhere(where, acc.ownFilter) : where;
-            const opts = { full };
-            if (orderBy) opts.orderBy = orderBy;
-            if (limit) opts.limit = limit;
-            if (offset) opts.offset = offset;
 
-            const rawResult = await tbl.getAll(scopedWhere, opts);
+            const searchRes = await engine.search(req.params.table, search, {
+                where: scopedWhere,
+                limit,
+                offset,
+                orderBy,
+                full,
+                userContext: req.projectUser || null
+            });
+
             const result = engine.auth
-                ? engine.auth.maskRows(req.params.table, rawResult, req.unmaskedCols || new Set())
-                : rawResult;
-            const total = (typeof scopedWhere === 'object' && Object.keys(scopedWhere).length)
-                ? await tbl.count(scopedWhere)
-                : await tbl.count();
+                ? engine.auth.maskRows(req.params.table, searchRes.rows, req.unmaskedCols || new Set())
+                : searchRes.rows;
 
-            ok(res, result, { total, count: result.length });
+            ok(res, result, { total: searchRes.total, count: result.length });
         } catch (e) {
             fail(res, e);
         }
@@ -258,7 +261,7 @@ function buildRouter(engine) {
         }
     });
 
-    // POST /:table/query — getAll with raw WHERE body
+    // POST /:table/query — unified search/query with raw WHERE or search string body
     router.post('/:table/query', async (req, res, next) => {
         const tbl = getTable(req.params.table, res, next);
         if (!tbl) return;
@@ -267,20 +270,24 @@ function buildRouter(engine) {
             const acc = checkAccess(req, req.params.table, 'view');
             if (!acc.allowed) return fail(res, `Access Denied: cannot query "${req.params.table}"`, 403);
 
-            const { where = {}, limit = null, page = 1, orderBy = null, full = true } = req.body ?? {};
+            const { where = {}, search = '', limit = null, page = 1, orderBy = null, full = true } = req.body ?? {};
             const scopedWhere = acc.ownFilter ? engine.auth.applyOwnershipWhere(where, acc.ownFilter) : where;
             const offset = limit ? (page - 1) * limit : null;
-            const opts = { full };
-            if (orderBy) opts.orderBy = orderBy;
-            if (limit) opts.limit = limit;
-            if (offset) opts.offset = offset;
 
-            const rawResult = await tbl.getAll(scopedWhere, opts);
+            const searchRes = await engine.search(req.params.table, search, {
+                where: scopedWhere,
+                limit,
+                offset,
+                orderBy,
+                full,
+                userContext: req.projectUser || null
+            });
+
             const result = engine.auth
-                ? engine.auth.maskRows(req.params.table, rawResult, req.unmaskedCols || new Set())
-                : rawResult;
-            const total = await tbl.count(scopedWhere);
-            ok(res, result, { total, count: result.length });
+                ? engine.auth.maskRows(req.params.table, searchRes.rows, req.unmaskedCols || new Set())
+                : searchRes.rows;
+
+            ok(res, result, { total: searchRes.total, count: result.length });
         } catch (e) {
             fail(res, e);
         }

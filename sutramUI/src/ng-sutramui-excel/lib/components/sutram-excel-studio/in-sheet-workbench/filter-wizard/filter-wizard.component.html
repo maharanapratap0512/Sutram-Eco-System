@@ -1,212 +1,323 @@
 <!-- filter-wizard.component.html -->
-<div class="filter-wizard-container" [class.dark-mode]="isDarkMode">
-  <!-- 1. WIZARD TOOLBAR -->
-  <div class="wizard-toolbar">
-    <div class="toolbar-left">
-      <div class="column-search-wrap">
-        <i class="pi pi-search search-icon"></i>
-        <input
-          type="text"
-          class="p-inputtext p-inputtext-sm column-search-input"
-          placeholder="Filter columns... (e.g. amount, date, city)"
-          [(ngModel)]="columnSearchFilter" />
-        <button
-          *ngIf="columnSearchFilter"
-          type="button"
-          class="btn-clear-search"
-          (click)="columnSearchFilter = ''">
-          <i class="pi pi-times"></i>
-        </button>
-      </div>
+<div class="smart-filter-engine" [class.dark-mode]="isDarkMode" [class.is-modal]="isModal">
 
-      <div class="active-only-toggle">
-        <label class="d-flex align-items-center gap-1 cursor-pointer text-xs">
-          <input
-            type="checkbox"
-            [(ngModel)]="showOnlyActiveFilters" />
-          <span>Active Filters Only ({{ computedActiveCount }})</span>
-        </label>
-      </div>
+  <!-- 1. ACTION TOOLBAR WITH INLINE DIRECT SMART QUERY BOX -->
+  <div class="filter-engine-toolbar">
+    <!-- Left: Add Filter -->
+    <div class="toolbar-left-actions">
+      <button type="button"
+              class="btn-add-condition"
+              (click)="addRule()"
+              title="Add a new smart filter condition">
+        <i class="pi pi-plus"></i>
+        <span>Add Filter</span>
+      </button>
     </div>
 
-    <div class="toolbar-right">
-      <!-- Admin Default Filters / Partitioning Button -->
-      <button
-        type="button"
-        class="btn-wizard-action btn-wizard-secondary"
-        (click)="openDefaultFiltersModal.emit()"
-        title="Configure Superior Default Filters (Security & Row Partitioning)">
+    <!-- Center: Direct Always-Visible Smart Omni-Query Textbox -->
+    <div class="toolbar-smart-query-box">
+      <i class="pi pi-bolt query-ico" title="Smart Omni-Query"></i>
+      <input type="text"
+             class="p-inputtext toolbar-query-inp"
+             placeholder="Smart Query: @col val, >10, min..max, &quot;phrase&quot;..."
+             title="Type natural Omni-Query syntax (@item Fenugreek @qty >10) and press Enter"
+             [(ngModel)]="smartQueryText"
+             (keyup.enter)="syncFromRawQuery(smartQueryText); onApplyClick()" />
+      <button *ngIf="smartQueryText"
+              type="button"
+              class="btn-inline-icon btn-inline-clear"
+              (click)="smartQueryText = ''; onClearAllClick()"
+              title="Clear smart query">
+        <i class="pi pi-times"></i>
+      </button>
+      <button *ngIf="smartQueryText"
+              type="button"
+              class="btn-inline-icon btn-inline-sync"
+              (click)="syncFromRawQuery(smartQueryText)"
+              title="Parse Smart Query into visual rules">
+        <i class="pi pi-sync"></i>
+      </button>
+    </div>
+
+    <!-- Right: Admin Partitioning, Clear & Apply -->
+    <div class="toolbar-right-actions">
+      <button type="button"
+              class="btn-action-sec"
+              (click)="openDefaultFiltersModal.emit()"
+              title="Configure Superior Default Filters (Security & Row Partitioning)">
         <i class="pi pi-shield text-warning"></i>
-        <span>Default Partitioning</span>
+        <span class="btn-text-desktop">Partitioning</span>
       </button>
 
-      <!-- Clear All Filters Button -->
-      <button
-        type="button"
-        class="btn-wizard-action btn-wizard-secondary"
-        [disabled]="computedActiveCount === 0"
-        (click)="onClearAllClick()"
-        title="Reset all column filters">
+      <button type="button"
+              class="btn-action-sec"
+              [disabled]="rules.length === 0 && !smartQueryText"
+              (click)="onClearAllClick()"
+              title="Clear all active filter conditions">
         <i class="pi pi-filter-slash"></i>
-        <span>Clear All ({{ computedActiveCount }})</span>
+        <span>Clear ({{ rules.length }})</span>
       </button>
 
-      <!-- Apply Filters Button -->
-      <button
-        type="button"
-        class="btn-wizard-action btn-wizard-primary"
-        (click)="onApplyClick()"
-        title="Apply all filled criteria to sheet data">
+      <button type="button"
+              class="btn-action-primary"
+              (click)="onApplyClick()"
+              title="Apply active filters to sheet">
         <i class="pi pi-check"></i>
         <span>Apply Filters</span>
       </button>
 
-      <!-- Close Workbench Button -->
-      <button
-        type="button"
-        class="btn-wizard-close"
-        (click)="close.emit()"
-        title="Close Filter Wizard">
-        <i class="pi pi-times"></i>
-      </button>
-    </div>
-  </div>
-
-  <!-- 1.5 GLOBAL TABLE SEARCH BAR (Searches all columns & FK references) -->
-  <div class="wizard-global-search-bar">
-    <div class="global-search-inner">
-      <i class="pi pi-search global-search-icon"></i>
-      <input
-        type="text"
-        class="p-inputtext p-inputtext-sm global-search-input"
-        placeholder="Universal table search... (Searches all columns & foreign key references like item, mm, pbk)"
-        [(ngModel)]="globalSearchTerm"
-        (keyup.enter)="onApplyClick()" />
-      <button
-        *ngIf="globalSearchTerm"
-        type="button"
-        class="btn-clear-global"
-        (click)="globalSearchTerm = ''"
-        title="Clear search">
-        <i class="pi pi-times"></i>
-      </button>
-    </div>
-  </div>
-
-  <!-- 2. RESPONSIVE COLUMNS FORM GRID -->
-  <div class="wizard-grid-scrollable">
-    <div class="columns-form-grid" *ngIf="filteredCards.length > 0; else noColumnsFound">
-      <div
-        *ngFor="let card of filteredCards"
-        class="column-filter-card"
-        [class.has-filter]="isCriterionActive(card)">
-
-        <!-- Card Header: Column Name, Data Type & Clear button -->
-        <div class="card-header">
-          <div class="header-left">
-            <span class="column-title" [title]="card.column">{{ card.label }}</span>
-            <span class="column-name-muted">({{ card.column }})</span>
-          </div>
-          <div class="header-right">
-            <span class="type-badge" [attr.data-type]="card.type">{{ card.type }}</span>
-            <button
-              *ngIf="isCriterionActive(card)"
+      <button *ngIf="!isModal"
               type="button"
-              class="btn-card-clear"
-              (click)="clearSingleCriterion(card)"
-              title="Clear this filter">
-              <i class="pi pi-times"></i>
-            </button>
-          </div>
+              class="btn-action-close"
+              (click)="close.emit()"
+              title="Close Filter Workbench">
+        <i class="pi pi-times"></i>
+      </button>
+    </div>
+  </div>
+
+  <!-- 1.2 QUICK FACETS DISCOVERY STRIP -->
+  <div class="toolbar-quick-facets" *ngIf="quickFacets.length > 0">
+    <span class="facets-lbl"><i class="pi pi-sparkles me-1"></i>Quick Discovery:</span>
+    <div class="facets-pills-scroll">
+      <button *ngFor="let facet of quickFacets"
+              type="button"
+              class="facet-pill"
+              [class.active]="facet.isActive"
+              (click)="toggleQuickFacet(facet)"
+              title="Toggle filter: {{ facet.label }} = {{ facet.display }}">
+        <span class="facet-col">{{ facet.label }}:</span>
+        <span class="facet-val">{{ facet.display }}</span>
+        <span class="facet-count">{{ facet.count }}</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 2. ACTIVE RULES CANVAS -->
+  <div class="active-rules-canvas" *ngIf="rules.length > 0">
+    <div class="rules-list">
+      <div *ngFor="let rule of rules; let i = index" class="rule-chip-row">
+
+        <!-- Connector: Where (1st rule) or And/Or Toggle (2nd+ rules) -->
+        <div class="rule-connector-wrap">
+          <span *ngIf="i === 0" class="connector-first">Where</span>
+          <button *ngIf="i > 0"
+                  type="button"
+                  class="connector-toggle-btn"
+                  (click)="toggleConnector(rule)"
+                  title="Click to toggle AND / OR">
+            {{ rule.connector | uppercase }}
+          </button>
         </div>
 
-        <!-- Card Body: Operator & Value Inputs -->
-        <div class="card-body">
-          <!-- Text Type Control -->
-          <ng-container *ngIf="card.type === 'text'">
-            <div class="control-row">
-              <select class="operator-select" [(ngModel)]="card.operator">
-                <option *ngFor="let op of textOperators" [value]="op.value">{{ op.label }}</option>
-              </select>
-              <input
-                type="text"
-                class="p-inputtext p-inputtext-sm val-input"
-                placeholder="Value (or v1, v2)"
-                [(ngModel)]="card.value"
-                (keyup.enter)="onApplyClick()" />
-            </div>
-          </ng-container>
-
-          <!-- Number Type Control -->
-          <ng-container *ngIf="card.type === 'number'">
-            <div class="control-row">
-              <select class="operator-select" [(ngModel)]="card.operator">
-                <option *ngFor="let op of numberOperators" [value]="op.value">{{ op.label }}</option>
-              </select>
-
-              <div *ngIf="card.operator === 'range'" class="range-inputs-wrap">
-                <input
-                  type="number"
-                  class="p-inputtext p-inputtext-sm range-input"
-                  placeholder="Min"
-                  [(ngModel)]="card.minValue"
-                  (keyup.enter)="onApplyClick()" />
-                <span class="range-sep">to</span>
-                <input
-                  type="number"
-                  class="p-inputtext p-inputtext-sm range-input"
-                  placeholder="Max"
-                  [(ngModel)]="card.maxValue"
-                  (keyup.enter)="onApplyClick()" />
+        <!-- Column Dropdown (Smart Automatic Type Inference) -->
+        <div class="rule-field-col">
+          <p-dropdown [options]="columnOptions"
+                      [(ngModel)]="rule.column"
+                      (onChange)="onRuleColumnChange(rule)"
+                      optionLabel="label"
+                      optionValue="value"
+                      [filter]="true"
+                      filterPlaceholder="Search columns..."
+                      appendTo="body"
+                      panelStyleClass="filter-wizard-dropdown-panel"
+                      styleClass="rule-dropdown col-dropdown">
+            <ng-template pTemplate="selectedItem">
+              <div class="dropdown-selected-inner">
+                <i class="pi" [ngClass]="getColumnIcon(rule.column)"></i>
+                <span class="rule-col-txt">{{ rule.label }}</span>
               </div>
-
-              <input
-                *ngIf="card.operator !== 'range'"
-                type="number"
-                class="p-inputtext p-inputtext-sm val-input"
-                placeholder="Value"
-                [(ngModel)]="card.value"
-                (keyup.enter)="onApplyClick()" />
-            </div>
-          </ng-container>
-
-          <!-- Date Type Control -->
-          <ng-container *ngIf="card.type === 'date'">
-            <div class="control-row date-row">
-              <input
-                type="date"
-                class="p-inputtext p-inputtext-sm date-input"
-                [(ngModel)]="card.fromDate"
-                title="From date" />
-              <span class="range-sep">to</span>
-              <input
-                type="date"
-                class="p-inputtext p-inputtext-sm date-input"
-                [(ngModel)]="card.toDate"
-                title="To date" />
-            </div>
-          </ng-container>
-
-          <!-- Boolean Type Control -->
-          <ng-container *ngIf="card.type === 'boolean'">
-            <div class="control-row">
-              <select class="operator-select" [(ngModel)]="card.value">
-                <option value="">Any (सभी)</option>
-                <option value="1">Yes / True (हाँ / 1)</option>
-                <option value="0">No / False (नहीं / 0)</option>
-              </select>
-            </div>
-          </ng-container>
+            </ng-template>
+            <ng-template let-col pTemplate="item">
+              <div class="dropdown-item-inner">
+                <i class="pi" [ngClass]="col.icon"></i>
+                <span class="dropdown-item-lbl">{{ col.label }}</span>
+                <span class="col-type-tag">{{ col.type === 'reference' ? 'REF' : col.type }}</span>
+              </div>
+            </ng-template>
+          </p-dropdown>
         </div>
+
+        <!-- Operator / Selection Dropdown (HIDDEN for Reference, Multi-Select & Boolean columns) -->
+        <div class="rule-field-op" *ngIf="rule.type !== 'reference' && rule.type !== 'boolean' && rule.operator !== 'in'">
+          <!-- Text Operators -->
+          <p-dropdown *ngIf="rule.type === 'text'"
+                      [options]="textOperators"
+                      [(ngModel)]="rule.operator"
+                      (onChange)="onRuleInputChange()"
+                      optionLabel="label"
+                      optionValue="value"
+                      appendTo="body"
+                      panelStyleClass="filter-wizard-dropdown-panel"
+                      styleClass="rule-dropdown op-dropdown">
+          </p-dropdown>
+
+          <!-- Number Operators -->
+          <p-dropdown *ngIf="rule.type === 'number'"
+                      [options]="numberOperators"
+                      [(ngModel)]="rule.operator"
+                      (onChange)="onRuleInputChange()"
+                      optionLabel="label"
+                      optionValue="value"
+                      appendTo="body"
+                      panelStyleClass="filter-wizard-dropdown-panel"
+                      styleClass="rule-dropdown op-dropdown">
+          </p-dropdown>
+
+          <!-- Date Operators (Presets) -->
+          <p-dropdown *ngIf="rule.type === 'date'"
+                      [options]="datePresets"
+                      [(ngModel)]="rule.datePreset"
+                      (onChange)="applyDatePreset(rule, rule.datePreset || 'this_month')"
+                      optionLabel="label"
+                      optionValue="value"
+                      appendTo="body"
+                      panelStyleClass="filter-wizard-dropdown-panel"
+                      styleClass="rule-dropdown op-dropdown">
+          </p-dropdown>
+        </div>
+
+        <!-- Smart Value Widget (Automatically Matched to Column Type) -->
+        <div class="rule-field-val">
+
+          <!-- A. REFERENCE (FOREIGN KEY) OR CHECKLIST MULTI-SELECT: ONLY COMPACT MULTI-SELECT DROPDOWN -->
+          <ng-container *ngIf="rule.type === 'reference' || rule.operator === 'in'">
+            <p-multiSelect
+              [options]="rule.options || []"
+              [(ngModel)]="rule.selectedValues"
+              (onChange)="onMultiSelectChange(rule)"
+              optionLabel="label"
+              optionValue="value"
+              [filter]="true"
+              filterBy="label"
+              [filterPlaceHolder]="'Search ' + rule.label + '...'"
+              [placeholder]="rule.isLoadingOptions ? 'Loading options...' : ('Select ' + rule.label + '...')"
+              [maxSelectedLabels]="3"
+              selectedItemsLabel="{0} selected"
+              display="chip"
+              appendTo="body"
+              panelStyleClass="filter-wizard-dropdown-panel"
+              styleClass="rule-multiselect">
+            </p-multiSelect>
+          </ng-container>
+
+          <!-- B. TEXT SMART PICKER -->
+          <ng-container *ngIf="rule.type === 'text' && rule.operator !== 'in'">
+            <div class="smart-val-picker-wrap">
+              <input type="text"
+                     pInputText
+                     class="p-inputtext-sm rule-val-input"
+                     placeholder="Type or pick value below..."
+                     [(ngModel)]="rule.value"
+                     (ngModelChange)="onRuleInputChange()"
+                     (keyup.enter)="onApplyClick()"
+                     [attr.list]="'dl_' + rule.id" />
+              <datalist [id]="'dl_' + rule.id" *ngIf="rule.options && rule.options.length > 0">
+                <option *ngFor="let opt of rule.options" [value]="opt.value">{{ opt.label }}</option>
+              </datalist>
+
+              <div class="live-suggestions-pills" *ngIf="rule.options && rule.options.length > 0 && !rule.value">
+                <span class="sugg-hint">Suggestions:</span>
+                <button *ngFor="let opt of rule.options | slice:0:4"
+                        type="button"
+                        class="sugg-pill"
+                        (click)="rule.value = opt.value; onRuleInputChange()">
+                  {{ opt.display || opt.value }} {{ opt.count ? '(' + opt.count + ')' : '' }}
+                </button>
+              </div>
+            </div>
+          </ng-container>
+
+          <!-- C. NUMBER SMART PICKER -->
+          <ng-container *ngIf="rule.type === 'number' && rule.operator !== 'in'">
+            <div *ngIf="rule.operator === 'range'" class="num-range-wrap">
+              <input type="number"
+                     pInputText
+                     class="p-inputtext-sm rule-val-input num-input"
+                     placeholder="Min"
+                     [(ngModel)]="rule.value"
+                     (ngModelChange)="onRuleInputChange()"
+                     (keyup.enter)="onApplyClick()" />
+              <span class="range-to-txt">to</span>
+              <input type="number"
+                     pInputText
+                     class="p-inputtext-sm rule-val-input num-input"
+                     placeholder="Max"
+                     [(ngModel)]="rule.valueSecondary"
+                     (ngModelChange)="onRuleInputChange()"
+                     (keyup.enter)="onApplyClick()" />
+            </div>
+
+            <div *ngIf="rule.operator !== 'range' && rule.operator !== 'not_zero'" class="num-single-wrap">
+              <input type="number"
+                     pInputText
+                     class="p-inputtext-sm rule-val-input"
+                     placeholder="Enter number..."
+                     [(ngModel)]="rule.value"
+                     (ngModelChange)="onRuleInputChange()"
+                     (keyup.enter)="onApplyClick()" />
+            </div>
+
+            <div *ngIf="rule.operator === 'not_zero'" class="num-preset-badge">
+              <i class="pi pi-check-circle text-success me-1"></i>Exclude 0 and empty cells
+            </div>
+          </ng-container>
+
+          <!-- D. DATE SMART PICKER (Range if Custom) -->
+          <ng-container *ngIf="rule.type === 'date' && rule.operator !== 'in'">
+            <div *ngIf="rule.datePreset === 'custom'" class="date-custom-wrap">
+              <input type="date"
+                     class="p-inputtext p-inputtext-sm date-input-sm"
+                     [(ngModel)]="rule.value"
+                     (change)="onRuleInputChange()"
+                     title="From Date" />
+              <span class="range-to-txt">to</span>
+              <input type="date"
+                     class="p-inputtext p-inputtext-sm date-input-sm"
+                     [(ngModel)]="rule.valueSecondary"
+                     (change)="onRuleInputChange()"
+                     title="To Date" />
+            </div>
+            <div *ngIf="rule.datePreset !== 'custom'" class="date-preset-active-badge">
+              <i class="pi pi-calendar me-1"></i>{{ rule.value }} <span class="range-to-txt">to</span> {{ rule.valueSecondary }}
+            </div>
+          </ng-container>
+
+          <!-- E. BOOLEAN PICKER -->
+          <ng-container *ngIf="rule.type === 'boolean' && rule.operator !== 'in'">
+            <p-dropdown [options]="booleanOptions"
+                        [(ngModel)]="rule.value"
+                        (onChange)="onRuleInputChange()"
+                        optionLabel="label"
+                        optionValue="value"
+                        placeholder="Select Yes / No..."
+                        appendTo="body"
+                        panelStyleClass="filter-wizard-dropdown-panel"
+                        styleClass="rule-dropdown">
+            </p-dropdown>
+          </ng-container>
+
+        </div>
+
+        <!-- Remove Rule Action -->
+        <div class="rule-field-del">
+          <button type="button"
+                  class="btn-delete-rule"
+                  (click)="removeRule(i)"
+                  title="Remove this rule">
+            <i class="pi pi-trash"></i>
+          </button>
+        </div>
+
       </div>
     </div>
-
-    <!-- Empty search template -->
-    <ng-template #noColumnsFound>
-      <div class="no-columns-empty">
-        <i class="pi pi-filter text-muted mb-2" style="font-size: 1.5rem;"></i>
-        <p class="text-xs text-muted mb-0">No columns match "{{ columnSearchFilter }}"</p>
-      </div>
-    </ng-template>
   </div>
+
+  <!-- 3. ZERO-STATE CLEAN BANNER (When no rules active) -->
+  <div class="zero-rules-banner" *ngIf="rules.length === 0">
+    <i class="pi pi-info-circle text-info me-2"></i>
+    <span>Click <strong>+ Add Filter</strong> to build smart rules, type directly in the <strong>Smart Query</strong> bar above, or click any <strong>Quick Discovery</strong> pill.</span>
+  </div>
+
 </div>
+

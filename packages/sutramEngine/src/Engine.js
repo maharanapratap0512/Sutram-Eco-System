@@ -42,6 +42,7 @@ const ReportManager = require('./ReportManager');
 const UiManager = require('./UiManager');
 const ReminderManager = require('./ReminderManager');
 const AuthManager = require('./AuthManager');
+const FilterManager = require('./search/FilterManager');
 const buildRouter = require('./RouterBuilder');
 
 class Engine {
@@ -125,6 +126,8 @@ class Engine {
         this.reminder = new ReminderManager(this);
         this.reminders = this.reminder;
         this.auth = new AuthManager(this);
+        this.filters = new FilterManager(this);
+        this.filter = this.filters;
     }
 
     // Polymorphic Core metadata getters (zero dialect branching)
@@ -368,107 +371,31 @@ class Engine {
     }
 
     /**
-     * Multi-column search with filtering, sorting, and pagination.
-     * Parameterized SQL delegated purely to Core.
+     * Unified single-table search, filtering, sorting, and pagination.
+     * Enforces Superior Default Filters + Ownership via FilterManager,
+     * and delegates all SQL compilation strictly to sutramcore.
      */
-    async search(tableName, query = '', { where = {}, limit = 100, offset = 0, full = true, orderBy = null } = {}) {
-        const tbl = this.table(tableName);
-        const q = String(query || '').trim();
-        const conditions = [];
-        const params = [];
-        const qTbl = this.core.quoteId(tableName);
-
-        // 1. Process WHERE filter object or string
-        if (typeof where === 'string' && where.trim()) {
-            conditions.push(`(${where.trim()})`);
-        } else if (where && typeof where === 'object' && Object.keys(where).length > 0) {
-            for (const [col, val] of Object.entries(where)) {
-                if (!tbl.columns || !tbl.columns[col]) continue;
-                const colExpr = `${qTbl}.${this.core.quoteId(col)}`;
-                if (Array.isArray(val) && val.length > 0) {
-                    const hasBlank = val.includes('__BLANK__') || val.includes('');
-                    const nonBlanks = val.filter(v => v !== '__BLANK__' && v !== '');
-                    const conds = [];
-                    if (nonBlanks.length > 0) {
-                        conds.push(`${colExpr} IN (${nonBlanks.map(() => '?').join(', ')})`);
-                        params.push(...nonBlanks);
-                    }
-                    if (hasBlank) {
-                        conds.push(`(${colExpr} IS NULL OR ${colExpr} = '')`);
-                    }
-                    if (conds.length > 0) {
-                        conditions.push(`(${conds.join(' OR ')})`);
-                    }
-                } else if (val !== undefined && val !== null && val !== '') {
-                    if (val === '__BLANK__') {
-                        conditions.push(`(${colExpr} IS NULL OR ${colExpr} = '')`);
-                    } else {
-                        conditions.push(`${colExpr} = ?`);
-                        params.push(val);
-                    }
-                }
-            }
-        }
-
-        // 2. Multi-column text search with rich OmniQuery AST & FK descriptor traversal
-        if (q) {
-            const OmniQueryParser = require('./search/OmniQueryParser');
-            if (typeof tbl._compileSearchSpec === 'function') {
-                const ast = OmniQueryParser.parse(q);
-                const { sqlCondition, params: searchParams } = tbl._compileSearchSpec(ast);
-                if (sqlCondition) {
-                    conditions.push(`(${sqlCondition})`);
-                    params.push(...searchParams);
-                }
-            } else {
-                const searchCols = Object.entries(tbl.columns || {})
-                    .filter(([col, def]) => {
-                        const t = (def?.type || 'string').toLowerCase();
-                        return ['string', 'text', 'varchar'].includes(t) ||
-                            col.endsWith('_hin') || col.endsWith('_eng') ||
-                            col.includes('code') || col.includes('name');
-                    })
-                    .map(([col]) => col);
-
-                if (searchCols.length > 0) {
-                    const sConds = searchCols.map(c => {
-                        params.push(`%${q}%`);
-                        return `${qTbl}.${this.core.quoteId(c)} LIKE ?`;
-                    });
-                    conditions.push(`(${sConds.join(' OR ')})`);
-                }
-            }
-        }
-
-        const combinedWhere = conditions.length > 0
-            ? { __sql: conditions.join(' AND '), __params: params }
-            : {};
-
-        let safeOrderBy = orderBy;
-        if (safeOrderBy && tbl.columns) {
-            const match = String(safeOrderBy).match(/[`"']?([a-zA-Z0-9_]+)[`"']?\s*(ASC|DESC)?/i);
-            if (match) {
-                const colName = match[1];
-                const dir = (match[2] || 'ASC').toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
-                if (tbl.columns[colName]) {
-                    safeOrderBy = `${this.core.quoteId(colName)} ${dir}`;
-                } else if (tbl.columns[`${colName}_id`]) {
-                    safeOrderBy = `${this.core.quoteId(`${colName}_id`)} ${dir}`;
-                } else {
-                    safeOrderBy = null;
-                }
-            }
-        }
-
-        const rows = await tbl.getAll(combinedWhere, { full, orderBy: safeOrderBy, limit, offset });
-        const total = await tbl.count(combinedWhere);
-
-        return { rows, total, limit, offset };
+    async search(tableName, query = '', { where = {}, limit = 100, offset = 0, full = true, orderBy = null, userContext = null, requireCriteria = false } = {}) {
+        return await this.filters.searchTable(tableName, query, {
+            where,
+            limit,
+            offset,
+            full,
+            orderBy,
+            userContext,
+            requireCriteria
+        });
     }
 
-    async distinct(tableName, column, { where = {}, limit = null, orderBy = null } = {}) {
-        const tbl = this.table(tableName);
-        return await tbl.distinct(column, where, { limit, orderBy });
+    /**
+     * Unified multi-table Omni-Search (Ctrl+K Spotlight).
+     */
+    async searchOmni(opts = {}) {
+        return await this.filters.searchOmni(opts);
+    }
+
+    async distinct(tableName, column, { where = {}, userContext = null, limit = null, orderBy = null } = {}) {
+        return await this.filters.getDistinctValues(tableName, column, { where, userContext, limit, orderBy });
     }
 
     // ─────────────────────────────────────────────────────────

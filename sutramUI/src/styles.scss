@@ -314,6 +314,49 @@ textarea {
     }
   }
 
+  /* PrimeNG TieredMenu & Popups */
+  .p-tieredmenu,
+  .p-tieredmenu .p-submenu-list {
+    background: #1e293b !important;
+    border: 1px solid #334155 !important;
+    color: #f8fafc !important;
+    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5) !important;
+
+    .p-menuitem-separator {
+      border-top-color: #334155 !important;
+    }
+
+    .p-menuitem > .p-menuitem-content {
+      color: #f8fafc !important;
+      background: transparent !important;
+
+      .p-menuitem-link {
+        color: #f8fafc !important;
+
+        .p-menuitem-text,
+        .p-menuitem-icon,
+        .p-submenu-icon {
+          color: #cbd5e1 !important;
+        }
+      }
+
+      &:hover,
+      &.p-focus {
+        background: rgba(99, 102, 241, 0.18) !important;
+
+        .p-menuitem-link .p-menuitem-text,
+        .p-menuitem-link .p-menuitem-icon,
+        .p-menuitem-link .p-submenu-icon {
+          color: #f8fafc !important;
+        }
+      }
+    }
+
+    .p-menuitem.p-menuitem-active > .p-menuitem-content {
+      background: rgba(99, 102, 241, 0.22) !important;
+    }
+  }
+
   /* PrimeNG Dialogs */
   .p-dialog {
     background: #1e293b !important;

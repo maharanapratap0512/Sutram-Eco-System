@@ -44,6 +44,7 @@ import { TableDesignerDialogComponent } from './components/sutram-excel-studio/t
 import { SutramOmniSearchComponent } from './components/sutram-omni-search/sutram-omni-search.component';
 import { FilterWizardComponent } from './components/sutram-excel-studio/in-sheet-workbench/filter-wizard/filter-wizard.component';
 import { DefaultFilterDialogComponent } from './components/sutram-excel-studio/default-filter-dialog/default-filter-dialog.component';
+import { StudioRibbonMenusComponent } from './components/sutram-excel-studio/studio-ribbon-menus/studio-ribbon-menus.component';
 
 // Services
 import { SutramExcelApiService } from './services/sutram-excel-api.service';
@@ -68,7 +69,8 @@ const COMPONENTS = [
   TableDesignerDialogComponent,
   SutramOmniSearchComponent,
   FilterWizardComponent,
-  DefaultFilterDialogComponent
+  DefaultFilterDialogComponent,
+  StudioRibbonMenusComponent
 ];
 
 @NgModule({

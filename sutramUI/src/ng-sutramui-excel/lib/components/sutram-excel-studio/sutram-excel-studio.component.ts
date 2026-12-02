@@ -77,6 +77,15 @@ export interface StudioSheetTab {
   recordCount?: number;
   lastSaved?: string;
   isDirty?: boolean;
+  isFilteredClone?: boolean;
+  cloneContext?: {
+    targetTable: string;
+    fkCol: string;
+    fkName: string;
+    sourceTable: string;
+    sourcePkVal: any;
+    sourceDisplay: string;
+  };
 }
 
 export interface SavedLocalSheetItem {
@@ -206,7 +215,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
     const menuWidth = 170;
     const menuHeight = this.isAdmin ? 120 : 48;
-    const target = event.currentTarget as HTMLElement;
+    const target = (event.currentTarget || event.target) as HTMLElement;
     const rect = target?.getBoundingClientRect?.();
 
     let x = event.type === 'contextmenu' ? event.clientX : (rect ? rect.right - menuWidth : event.clientX);
@@ -242,8 +251,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
   public onTableUpdated(tableName: string): void {
     this.editTableName = null;
+    this.refTablesCache.clear();
     // Clear cached workbook & header caches so updated schema, new columns, and default values render immediately
-    const existingTab = this.sheetTabs.find(t => t.id === tableName || t.tableName === tableName);
+    const existingTab = this.sheetTabs.find(t => t.id === tableName || (t.tableName === tableName && !t.isFilteredClone));
     if (existingTab && this.sheetWorkbooks[existingTab.id]) {
       delete this.sheetWorkbooks[existingTab.id];
     }
@@ -272,7 +282,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           this._lastAllColsRef = null;
           this.allConfigColumns = [];
           this.state.setRows([]);
-          this.onTableSelect(tableName, true);
+          this.onTableSelect(tableName, true, this.activeSheetId);
         } else if (existingTab) {
           this.openTableInSheet(tableName);
         }
@@ -394,6 +404,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
   // ── Top Ribbon Navigation & Catalogs State ───────────────────
   public activeTopTab: 'home' | 'tables' | 'reports' | 'settings' = 'home';
+  public isRibbonCollapsed: boolean = false;
   public tableSearchQuery: string = '';
   public reportSearchQuery: string = '';
   public favoriteTables: Set<string> = new Set<string>();
@@ -414,7 +425,29 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   // Active Session Sheet Tabs (Rough & Favorites only)
   public sheetTabs: StudioSheetTab[] = [];
   public activeSheetId: string = 'rough_1';
-  public sheetWorkbooks: { [sheetId: string]: { rows: any[]; config?: SutramTableConfig; totalDbRecords?: number; loadedDbRecordCount?: number; deletedRowIds?: any[]; deletedRowsQueue?: any[]; allConfigColumns?: StudioConfigColumn[]; selectedColumnKeys?: Set<string>; inSheetTool?: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard' | null; frozenColKeys?: string[]; isHeaderFrozen?: boolean; originalSchemaOrder?: Map<string, number> } } = {};
+  public sheetWorkbooks: {
+    [sheetId: string]: {
+      rows: any[];
+      config?: SutramTableConfig;
+      totalDbRecords?: number;
+      loadedDbRecordCount?: number;
+      deletedRowIds?: any[];
+      deletedRowsQueue?: any[];
+      allConfigColumns?: StudioConfigColumn[];
+      selectedColumnKeys?: Set<string>;
+      inSheetTool?: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard' | null;
+      frozenColKeys?: string[];
+      isHeaderFrozen?: boolean;
+      originalSchemaOrder?: Map<string, number>;
+      columnFilters?: Record<string, Set<any>>;
+      filtersEnabled?: boolean;
+      dbSearchQuery?: string;
+      activeFilterRawQuery?: string;
+      activeFilterCriteriaCount?: number;
+      activeSort?: any;
+      referencingTables?: Array<{ table: string; display_name: string; fkCol: string; fkName: string; fkLabel: string; refCol: string; hasMultipleFks?: boolean }>;
+    };
+  } = {};
 
   // ── Column & Header Freeze Panes State ────────────────────────
   public originalSchemaOrder = new Map<string, number>();
@@ -425,8 +458,14 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   public activeInSheetTool: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard' | null = null;
   public showOmniSearchModal: boolean = false;
   public showDefaultFilterModal: boolean = false;
+  public showFilterWizardModal: boolean = false;
   public activeFilterCriteriaCount: number = 0;
   public activeFilterRawQuery: string = '';
+
+  // ── Referencing Tables (Context Menu) & Adaptive Table Order ───
+  public currentReferencingTables: Array<{ table: string; display_name: string; fkCol: string; fkName: string; fkLabel: string; refCol: string; hasMultipleFks?: boolean }> = [];
+  private refTablesCache: Map<string, Array<{ table: string; display_name: string; fkCol: string; fkName: string; fkLabel: string; refCol: string; hasMultipleFks?: boolean }>> = new Map();
+  private tableUsageStats: Record<string, { count: number; lastUsedAt: number }> = {};
   public showVisionModal: boolean = false;
   public unmaskedColumnsSet: Set<string> = new Set<string>();
   public unmaskedCellsSet: Set<string> = new Set<string>();
@@ -1477,6 +1516,10 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   private _initializeAuthenticatedWorkspace(): void {
     this.loadCurrentUserRights();
     this.refreshSavedSheetsList();
+    try {
+      const slug = this.getActiveProjectSlug();
+      this.isRibbonCollapsed = localStorage.getItem(`sutram_studio_ribbon_collapsed_${slug}`) === 'true';
+    } catch { }
 
     if (!this._workspaceInitialized) {
       this._workspaceInitialized = true;
@@ -1731,9 +1774,82 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     );
   }
 
+  private _openTablesSig: string = '';
+  private _openTablesSetCache: Set<string> = new Set<string>();
+  public get openTableNamesSet(): Set<string> {
+    const sig = (this.sheetTabs || []).map(t => t.tableName || '').join('|');
+    if (sig !== this._openTablesSig) {
+      this._openTablesSig = sig;
+      this._openTablesSetCache = new Set(
+        (this.sheetTabs || []).filter(t => t.type === 'table' && t.tableName).map(t => t.tableName!)
+      );
+    }
+    return this._openTablesSetCache;
+  }
+
+  private _openReportsSig: string = '';
+  private _openReportsSetCache: Set<string> = new Set<string>();
+  public get openReportIdsSet(): Set<string> {
+    const sig = (this.sheetTabs || []).map(t => t.reportId || '').join('|');
+    if (sig !== this._openReportsSig) {
+      this._openReportsSig = sig;
+      this._openReportsSetCache = new Set(
+        (this.sheetTabs || []).filter(t => t.type === 'report' && t.reportId).map(t => t.reportId!)
+      );
+    }
+    return this._openReportsSetCache;
+  }
+
   public setTopTab(tab: 'home' | 'tables' | 'reports' | 'settings'): void {
-    this.activeTopTab = tab;
+    if (!this.isRibbonCollapsed && this.activeTopTab === tab) {
+      this.isRibbonCollapsed = true;
+    } else {
+      this.activeTopTab = tab;
+      this.isRibbonCollapsed = false;
+    }
+    try {
+      const slug = this.getActiveProjectSlug();
+      localStorage.setItem(`sutram_studio_ribbon_collapsed_${slug}`, String(this.isRibbonCollapsed));
+    } catch { }
     this.cdr.markForCheck();
+  }
+
+  public onRibbonMenuAction(
+    ev: { type: string; payload?: any; event?: any; target?: any },
+    colConfigOp?: any
+  ): void {
+    const handlers: Record<string, () => void> = {
+      createTable: () => this.openCreateTable(),
+      editTable: () => this.openEditTable(ev.payload),
+      toggleFavoriteTable: () => this.toggleFavoriteTable(ev.payload),
+      deleteTable: () => this.confirmDeleteTable(ev.payload?.table, ev.payload?.displayName),
+      openColumns: () => colConfigOp?.toggle(ev.event, ev.target),
+      toggleBold: () => this.toggleBold(),
+      setAlign: () => this.setTextAlign(ev.payload),
+      openOmniSearch: () => this.openOmniSearch(),
+      toggleFilters: () => this.state.toggleFiltersEnabled(),
+      openFilterWizard: () => this.openFilterWizard(),
+      toggleSorting: () => this.state.toggleSortingEnabled(),
+      refreshData: () => this.onRefreshData(),
+      openFileManager: () => this.openFileManager(),
+      exportExcel: () => this.exportExcel(),
+      clearSheet: () => this.onClearSheet(),
+      toggleHeaderFreeze: () => this.toggleHeaderFreeze(),
+      toggleActiveColFreeze: () => this.toggleActiveColumnFreeze(),
+      toggleActiveColumnMask: () => this.toggleActiveColumnMask(),
+      toggleActiveCellMask: () => this.toggleActiveCellMask(),
+      openDefaultFilters: () => this.openDefaultFiltersModal(),
+      toggleInSheetTool: () => this.toggleInSheetTool(ev.payload),
+      openVision: () => this.openVisionModal(),
+      setBooleanStyle: () => this.setBooleanStyle(ev.payload),
+      openUsersPermissions: () => this.openUsersPermissionsModal(),
+      openReminderManager: () => this.openReminderManagerModal(),
+      openReminderResults: () => this.openReminderResultsSheet()
+    };
+    const fn = handlers[ev.type];
+    if (fn) {
+      fn();
+    }
   }
 
   public setBooleanStyle(style: 'checkbox' | 'badge'): void {
@@ -2605,6 +2721,48 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       }
     }
 
+    // Filtered Clone Sheet: auto-populate locked FK on first user edit of a brand-new row
+    const activeCloneTab = this.sheetTabs.find(t => t.id === this.activeSheetId);
+    if (
+      activeCloneTab?.isFilteredClone &&
+      activeCloneTab.cloneContext &&
+      row.isNew &&
+      event.colKey !== 'hl' &&
+      event.value !== '' &&
+      event.value !== null &&
+      event.value !== undefined
+    ) {
+      const ctx = activeCloneTab.cloneContext;
+      const fkColDef = this.allConfigColumns.find(
+        c => !c.is_fk_subcol && !c.is_fk_raw && (c.col_name === ctx.fkCol || c.key === ctx.fkName || c.name === ctx.fkName || c.key === ctx.fkCol)
+      );
+      if (fkColDef && event.colKey !== fkColDef.key) {
+        const curVal = row.cells?.[fkColDef.key]?.value;
+        if (curVal === undefined || curVal === null || String(curVal).trim() === '') {
+          const fkDisplayVal = ctx.sourceDisplay || ctx.sourcePkVal;
+          row.cells[fkColDef.key] = { value: fkDisplayVal, isValid: true };
+          const refAs = fkColDef.ref_as || fkColDef.ref_table;
+          const rawIdCol = this.allConfigColumns.find(
+            c => c.is_fk_raw && (c.col_name === ctx.fkCol || c.ref_as === refAs || c.ref_table === ctx.sourceTable)
+          );
+          if (rawIdCol) {
+            row.cells[rawIdCol.key] = { value: ctx.sourcePkVal, isValid: true };
+          }
+          const refMatch = this.refCache.findRefMatch(ctx.sourceTable, String(ctx.sourceDisplay || ''), undefined, ctx.sourcePkVal);
+          if (refMatch?.found && refMatch.item) {
+            const subCols = this.allConfigColumns.filter(c => c.is_fk_subcol && (c.ref_as === refAs || c.ref_table === ctx.sourceTable));
+            subCols.forEach(sc => {
+              const propName = sc.sub_col_name || sc.col_name;
+              if (propName && refMatch.item[propName] !== undefined) {
+                row.cells[sc.key] = { value: refMatch.item[propName], isValid: true };
+              }
+            });
+          }
+          this.cdr.markForCheck();
+        }
+      }
+    }
+
     if (event.colKey === 'hl') {
       const headers = this.state.headers() || [];
       const pkHeader = headers.find((h: any) => h.is_pk || h.pk);
@@ -2848,7 +3006,65 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     return list.length;
   }
 
-  public get filteredTables(): Array<{ table: string; display_name: string }> {
+  private getOpenTableNamesSet(): Set<string> {
+    const openSet = new Set<string>();
+    for (const tab of this.sheetTabs || []) {
+      if (tab.type === 'table' && tab.tableName) {
+        openSet.add(tab.tableName);
+      }
+    }
+    return openSet;
+  }
+
+  private getAdaptiveScore(tableName: string): number {
+    const stat = this.tableUsageStats[tableName];
+    if (!stat) return 0;
+    const freqScore = Math.log1p(stat.count || 0) * 40;
+    const ageHours = Math.max(0, (Date.now() - (stat.lastUsedAt || 0)) / 3600000);
+    const recencyScore = 60 / (1 + ageHours / 24);
+    return freqScore + recencyScore;
+  }
+
+  private sortTablesOpenAndAdaptive(list: Array<{ table: string; display_name: string }>): Array<{ table: string; display_name: string }> {
+    const openSet = this.getOpenTableNamesSet();
+    return [...list].sort((a, b) => {
+      const aOpen = openSet.has(a.table) ? 1 : 0;
+      const bOpen = openSet.has(b.table) ? 1 : 0;
+      if (aOpen !== bOpen) return bOpen - aOpen;
+
+      const scoreDiff = this.getAdaptiveScore(b.table) - this.getAdaptiveScore(a.table);
+      if (Math.abs(scoreDiff) > 0.001) return scoreDiff;
+
+      const labelA = (a.display_name || a.table || '').toLowerCase();
+      const labelB = (b.display_name || b.table || '').toLowerCase();
+      return labelA.localeCompare(labelB);
+    });
+  }
+
+  private loadTableUsageStats(): void {
+    try {
+      const slug = this.getActiveProjectSlug();
+      const raw = localStorage.getItem(`sutram_table_usage_${slug}`);
+      this.tableUsageStats = raw ? JSON.parse(raw) : {};
+    } catch {
+      this.tableUsageStats = {};
+    }
+  }
+
+  private recordTableUsage(tableName: string): void {
+    if (!tableName || tableName.startsWith('sys_') || tableName.startsWith('sqlite_')) return;
+    const prev = this.tableUsageStats[tableName] || { count: 0, lastUsedAt: 0 };
+    this.tableUsageStats[tableName] = {
+      count: (prev.count || 0) + 1,
+      lastUsedAt: Date.now()
+    };
+    try {
+      const slug = this.getActiveProjectSlug();
+      localStorage.setItem(`sutram_table_usage_${slug}`, JSON.stringify(this.tableUsageStats));
+    } catch { }
+  }
+
+  public get orderedTablesForOmni(): Array<{ table: string; display_name: string }> {
     let list = (this.tablesList || []).filter(t => !t.table.startsWith('sys_') && !t.table.startsWith('sqlite_'));
     if (!this.isAdmin) {
       list = list.filter(t => {
@@ -2856,6 +3072,11 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         return !rights || rights.can_view;
       });
     }
+    return this.sortTablesOpenAndAdaptive(list);
+  }
+
+  public get filteredTables(): Array<{ table: string; display_name: string }> {
+    const list = this.orderedTablesForOmni;
     const q = (this.tableSearchQuery || '').toLowerCase().trim();
     if (!q) return list;
     return list.filter(t =>
@@ -2879,11 +3100,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       event.stopPropagation();
       event.preventDefault();
     }
-    if (this.favoriteTables.has(tableName)) {
-      this.favoriteTables.delete(tableName);
+    const next = new Set(this.favoriteTables);
+    if (next.has(tableName)) {
+      next.delete(tableName);
     } else {
-      this.favoriteTables.add(tableName);
+      next.add(tableName);
     }
+    this.favoriteTables = next;
     localStorage.setItem('sutram_studio_favorites', JSON.stringify(Array.from(this.favoriteTables)));
     this.cdr.markForCheck();
   }
@@ -2893,11 +3116,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       event.stopPropagation();
       event.preventDefault();
     }
-    if (this.favoriteReports.has(reportId)) {
-      this.favoriteReports.delete(reportId);
+    const next = new Set(this.favoriteReports);
+    if (next.has(reportId)) {
+      next.delete(reportId);
     } else {
-      this.favoriteReports.add(reportId);
+      next.add(reportId);
     }
+    this.favoriteReports = next;
     localStorage.setItem('sutram_favorite_reports', JSON.stringify(Array.from(this.favoriteReports)));
     this.cdr.markForCheck();
   }
@@ -2918,7 +3143,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         return;
       }
     }
-    const foundTab = this.sheetTabs.find(t => t.id === tableName || t.tableName === tableName);
+    const foundTab = this.sheetTabs.find(t => !t.isFilteredClone && (t.id === tableName || t.tableName === tableName));
     if (foundTab) {
       this.switchSheet(foundTab.id);
     } else {
@@ -2936,6 +3161,62 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       this.sheetTabs.push(newTab);
       this.switchSheet(newTab.id);
     }
+    this.cdr.markForCheck();
+  }
+
+  public openReferenceCloneSheet(event: {
+    table: string;
+    display_name: string;
+    fkCol: string;
+    fkName: string;
+    sourcePkVal: any;
+    sourceDisplay: string;
+  }): void {
+    if (!event?.table || event.sourcePkVal === undefined || event.sourcePkVal === null) return;
+    if (!this.isAdmin) {
+      const rights = this.currentUserRightsMap.get(event.table);
+      if (rights && !rights.can_view) {
+        alert(`Access Restricted: You do not have permission to view table "${event.table}".`);
+        return;
+      }
+    }
+
+    const cloneTabId = `ref__${event.table}__${event.fkCol}__${String(event.sourcePkVal)}`;
+    const existingClone = this.sheetTabs.find(t => t.id === cloneTabId);
+    if (existingClone) {
+      this.switchSheet(existingClone.id);
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const sourceTable = this.currentActiveTableName || this.selectedTableName;
+    const rawLabel = (event.sourceDisplay || String(event.sourcePkVal)).trim();
+    const shortLabel = rawLabel.length > 22 ? rawLabel.slice(0, 21) + '…' : rawLabel;
+    const targetTitle = event.display_name || event.table;
+
+    const cloneTab: StudioSheetTab = {
+      id: cloneTabId,
+      title: `${targetTitle} · ${shortLabel}`,
+      icon: 'pi-filter',
+      type: 'table',
+      tableName: event.table,
+      isLoaded: false,
+      recordCount: 0,
+      isFilteredClone: true,
+      cloneContext: {
+        targetTable: event.table,
+        fkCol: event.fkCol,
+        fkName: event.fkName,
+        sourceTable,
+        sourcePkVal: event.sourcePkVal,
+        sourceDisplay: rawLabel
+      }
+    };
+
+    const activeIdx = this.sheetTabs.findIndex(t => t.id === this.activeSheetId);
+    const insertIdx = activeIdx >= 0 ? activeIdx + 1 : this.sheetTabs.length;
+    this.sheetTabs.splice(insertIdx, 0, cloneTab);
+    this.switchSheet(cloneTab.id);
     this.cdr.markForCheck();
   }
 
@@ -2983,6 +3264,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         this.switchSheet(nextTab.id);
       }
     }
+    if (this.sheetWorkbooks[tabId]) {
+      delete this.sheetWorkbooks[tabId];
+    }
     this.persistOpenTabs();
     this.cdr.markForCheck();
   }
@@ -2991,11 +3275,15 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     try {
       const slug = this.getActiveProjectSlug();
       if (this.activeSheetId) {
-        localStorage.setItem(`sutram_studio_last_active_tab_${slug}`, this.activeSheetId);
+        const activeTabObj = this.sheetTabs.find(t => t.id === this.activeSheetId);
+        const persistActiveId = activeTabObj?.isFilteredClone
+          ? (this.sheetTabs.find(t => !t.isFilteredClone)?.id || 'rough_1')
+          : this.activeSheetId;
+        localStorage.setItem(`sutram_studio_last_active_tab_${slug}`, persistActiveId);
       }
       if (Array.isArray(this.sheetTabs) && this.sheetTabs.length > 0) {
         const toSave = this.sheetTabs
-          .filter(t => !t.tableName?.startsWith('sys_') && !t.tableName?.startsWith('sqlite_'))
+          .filter(t => !t.isFilteredClone && !t.tableName?.startsWith('sys_') && !t.tableName?.startsWith('sqlite_'))
           .map(t => ({
             id: t.id,
             title: t.title,
@@ -3425,6 +3713,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         this.favoriteReports = new Set(JSON.parse(savedFavReps));
       } catch { }
     }
+    this.loadTableUsageStats();
 
     // Dynamic Reports fetching from API
     if (!this.reportsList || this.reportsList.length === 0) {
@@ -3538,11 +3827,42 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     });
   }
 
-  public onTableSelect(tableName: string, autoLoadData: boolean = true): void {
+  private loadReferencingTables(tableName: string): void {
+    if (!tableName || tableName.startsWith('sys_') || tableName.startsWith('sqlite_')) {
+      this.currentReferencingTables = [];
+      return;
+    }
+    const cached = this.refTablesCache.get(tableName);
+    if (cached) {
+      this.currentReferencingTables = cached;
+      return;
+    }
+    this.currentReferencingTables = [];
+    this.api.getReferencingTables(tableName).subscribe({
+      next: (refs) => {
+        const list = Array.isArray(refs) ? refs : [];
+        this.refTablesCache.set(tableName, list);
+        if (this.selectedTableName === tableName) {
+          this.currentReferencingTables = list;
+          this.cdr.markForCheck();
+        }
+      },
+      error: () => {
+        if (this.selectedTableName === tableName) {
+          this.currentReferencingTables = [];
+        }
+      }
+    });
+  }
+
+  public onTableSelect(tableName: string, autoLoadData: boolean = true, targetSheetId?: string): void {
     if (!tableName) return;
+    const resolvedSheetId = targetSheetId || tableName;
     this.selectedTableName = tableName;
-    this.activeSheetId = tableName;
+    this.activeSheetId = resolvedSheetId;
     this.state.setActiveTable(tableName);
+    this.recordTableUsage(tableName);
+    this.loadReferencingTables(tableName);
     this.persistOpenTabs();
 
     if (autoLoadData) {
@@ -3621,6 +3941,23 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           this.refCache.preloadTables(refTables);
         }
 
+        // Filtered Clone Sheet: auto-apply the FK filter before fetching rows
+        const activeCloneTab = this.sheetTabs.find(t => t.id === resolvedSheetId);
+        if (activeCloneTab?.isFilteredClone && activeCloneTab.cloneContext) {
+          const ctx = activeCloneTab.cloneContext;
+          const matchingCol = this.allConfigColumns.find(
+            c => c.col_name === ctx.fkCol || c.key === ctx.fkName || c.name === ctx.fkName || c.key === ctx.fkCol
+          );
+          const filterKey = matchingCol?.key || ctx.fkName || ctx.fkCol;
+          const filterDisplay = ctx.sourceDisplay || String(ctx.sourcePkVal);
+          this.state.columnFilters.set({ [filterKey]: new Set([filterDisplay]) });
+          this.state.filtersEnabled.set(true);
+          this.state.dbSearchQuery.set('');
+          this.activeFilterRawQuery = '';
+          this.state.activeSort.set(null);
+          this.updateActiveFilterBadgeCount();
+        }
+
         if (autoLoadData) {
           this.loadDataChunk(tableName, 0, 100, true);
         }
@@ -3635,11 +3972,20 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     });
   }
 
+  private cloneColumnFilters(cf: Record<string, Set<any>> | undefined | null): Record<string, Set<any>> {
+    const copy: Record<string, Set<any>> = {};
+    if (!cf) return copy;
+    for (const [k, s] of Object.entries(cf)) {
+      copy[k] = new Set(s instanceof Set ? Array.from(s) : (Array.isArray(s) ? s : []));
+    }
+    return copy;
+  }
+
   public switchSheet(tabId: string): void {
     if (this.activeSheetId === tabId) {
       const curTab = this.sheetTabs.find(t => t.id === tabId);
       if (curTab?.type === 'table' && curTab.tableName && (this.state.rows().length === 0 || !this.state.config() || this.selectedTableName !== curTab.tableName)) {
-        this.onTableSelect(curTab.tableName, true);
+        this.onTableSelect(curTab.tableName, true, tabId);
       }
       return;
     }
@@ -3658,7 +4004,14 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         inSheetTool: this.activeInSheetTool,
         frozenColKeys: [...this.frozenColKeys],
         isHeaderFrozen: this.isHeaderFrozen,
-        originalSchemaOrder: new Map(this.originalSchemaOrder)
+        originalSchemaOrder: new Map(this.originalSchemaOrder),
+        columnFilters: this.cloneColumnFilters(this.state.columnFilters()),
+        filtersEnabled: this.state.filtersEnabled(),
+        dbSearchQuery: this.state.dbSearchQuery(),
+        activeFilterRawQuery: this.activeFilterRawQuery,
+        activeFilterCriteriaCount: this.activeFilterCriteriaCount,
+        activeSort: this.state.activeSort() ? { ...this.state.activeSort()! } : null,
+        referencingTables: [...this.currentReferencingTables]
       };
     }
 
@@ -3723,6 +4076,12 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           this.initBlankRoughSheet();
         }
       }
+      this.currentReferencingTables = [];
+      this.state.columnFilters.set(this.cloneColumnFilters(saved?.columnFilters));
+      this.state.dbSearchQuery.set(saved?.dbSearchQuery || '');
+      this.activeFilterRawQuery = saved?.activeFilterRawQuery || '';
+      this.activeFilterCriteriaCount = saved?.activeFilterCriteriaCount || 0;
+      this.state.activeSort.set(saved?.activeSort ? { ...saved.activeSort } : null);
       this.state.totalDbRecords.set(0);
       this.loadedDbRecordCount = 0;
       this.gridComponent?.resetScroll();
@@ -3753,6 +4112,18 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           this.reorderColumnsForFreeze();
           this.gridComponent?.recalculateFrozenColumns();
         }
+        this.state.columnFilters.set(this.cloneColumnFilters(saved.columnFilters));
+        this.state.filtersEnabled.set(saved.filtersEnabled ?? (Object.keys(saved.columnFilters || {}).length > 0));
+        this.state.dbSearchQuery.set(saved.dbSearchQuery || '');
+        this.activeFilterRawQuery = saved.activeFilterRawQuery || '';
+        this.activeFilterCriteriaCount = saved.activeFilterCriteriaCount || 0;
+        this.state.activeSort.set(saved.activeSort ? { ...saved.activeSort } : null);
+        this.updateActiveFilterBadgeCount();
+        if (saved.referencingTables && saved.referencingTables.length > 0) {
+          this.currentReferencingTables = [...saved.referencingTables];
+        } else {
+          this.loadReferencingTables(targetTable);
+        }
         this.state.setRows(saved.rows);
         this.state.deletedRowIds.set(saved.deletedRowIds || []);
         this.state.deletedRowsQueue.set(saved.deletedRowsQueue || []);
@@ -3764,12 +4135,18 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         }
         this.gridComponent?.resetScroll();
       } else {
-        // First visit: reset freeze state for new table
+        // First visit: reset freeze & filter state for clean load
+        this.state.columnFilters.set({});
+        this.state.dbSearchQuery.set('');
+        this.activeFilterRawQuery = '';
+        this.activeFilterCriteriaCount = 0;
+        this.state.activeSort.set(null);
+        this.updateActiveFilterBadgeCount();
         this.frozenColKeys = [];
         this.isHeaderFrozen = true;
         this.originalSchemaOrder.clear();
         this.gridComponent?.resetScroll();
-        this.onTableSelect(targetTable, true);
+        this.onTableSelect(targetTable, true, tabId);
       }
     }
     this.persistOpenTabs();
@@ -3999,6 +4376,8 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   private buildApiFilters(): Record<string, any> {
     const columnFilters = this.state.columnFilters();
     const apiFilters: Record<string, any> = {};
+    const activeTab = this.sheetTabs.find(t => t.id === this.activeSheetId);
+    const cloneCtx = activeTab?.isFilteredClone ? activeTab.cloneContext : undefined;
 
     for (const [colKey, valSet] of Object.entries(columnFilters)) {
       if (valSet && (valSet as Set<any>).size > 0) {
@@ -4014,8 +4393,16 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           apiFilters[dbKey] = rawVals.map(val => {
             if (val === '__BLANK__') return '__BLANK__';
             const match = options.find(o => o.display === val || String(o.id) === String(val));
-            return match ? match.id : val;
+            if (match) return match.id;
+            if (cloneCtx && (dbKey === cloneCtx.fkCol || colKey === cloneCtx.fkName || colKey === cloneCtx.fkCol) && val === cloneCtx.sourceDisplay) {
+              return cloneCtx.sourcePkVal;
+            }
+            return val;
           });
+        } else if (cloneCtx && (dbKey === cloneCtx.fkCol || colKey === cloneCtx.fkName || colKey === cloneCtx.fkCol)) {
+          apiFilters[cloneCtx.fkCol] = rawVals.map(val =>
+            val === cloneCtx.sourceDisplay ? cloneCtx.sourcePkVal : val
+          );
         } else {
           apiFilters[dbKey] = rawVals;
         }
@@ -4039,6 +4426,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
     if (this.state.isLoadingDb() && !isReset) return;
     this.state.isLoadingDb.set(true);
+    const requestSheetId = this.activeSheetId;
 
     const activeSort = this.state.activeSort();
     const columnFilters = this.state.columnFilters();
@@ -4113,12 +4501,18 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           combined.forEach((r, idx) => this.evaluateUiSutrasForRow(r, idx, true));
         }
 
-        this.state.setRows(combined);
-
-        const tab = this.sheetTabs.find((t: any) => t.id === tableName);
+        const tab = this.sheetTabs.find((t: any) => t.id === requestSheetId)
+          || this.sheetTabs.find((t: any) => !t.isFilteredClone && t.id === tableName);
         if (tab) {
           tab.isLoaded = true;
           tab.recordCount = res.total !== undefined ? res.total : this.loadedDbRecordCount;
+        }
+
+        if (this.activeSheetId === requestSheetId) {
+          this.state.setRows(combined);
+        } else if (this.sheetWorkbooks[requestSheetId]) {
+          this.sheetWorkbooks[requestSheetId].rows = combined;
+          this.sheetWorkbooks[requestSheetId].totalDbRecords = res.total;
         }
 
         this.cdr.detectChanges();
@@ -4165,11 +4559,15 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
    */
   public onDbSearchInput(query: string): void {
     this.state.dbSearchQuery.set(query);
+    this.activeFilterRawQuery = query;
+    this.updateActiveFilterBadgeCount();
     this.searchSubject.next(query);
   }
 
   public clearDbSearch(): void {
     this.state.dbSearchQuery.set('');
+    this.activeFilterRawQuery = '';
+    this.updateActiveFilterBadgeCount();
     this.searchSubject.next('');
     if (this.selectedTableName) {
       this.loadDataChunk(this.selectedTableName, 0, 100, true);
@@ -4282,15 +4680,29 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
    */
   public clearAllFilters(): void {
     this.state.clearAllColumnFilters();
+    this.updateActiveFilterBadgeCount();
     if (this.selectedTableName) {
       this.loadDataChunk(this.selectedTableName, 0, 100, true);
     }
   }
 
   public onGridFilterChanged(): void {
+    this.updateActiveFilterBadgeCount();
     if (this.selectedTableName) {
       this.loadDataChunk(this.selectedTableName, 0, 100, true);
     }
+  }
+
+  public updateActiveFilterBadgeCount(): void {
+    const colFilters = this.state.columnFilters() || {};
+    const activeColKeys = Object.keys(colFilters).filter(k => {
+      const s = colFilters[k];
+      return s && (s as Set<any>).size > 0;
+    });
+    const q = String(this.activeFilterRawQuery || '').trim();
+    const directiveMatches = q ? (q.match(/@[a-zA-Z0-9_,]+/g) || []).length : 0;
+    const hasFreeform = q && directiveMatches === 0 ? 1 : 0;
+    this.activeFilterCriteriaCount = activeColKeys.length + directiveMatches + hasFreeform;
   }
 
   public onGridSortChanged(): void {
@@ -4595,7 +5007,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     const targetTable = event.targetTable;
     if (!targetTable) return;
 
-    let foundTab = this.sheetTabs.find(t => t.id === targetTable || t.tableName === targetTable);
+    let foundTab = this.sheetTabs.find(t => !t.isFilteredClone && (t.id === targetTable || t.tableName === targetTable));
     if (!foundTab) {
       const tableInfo = this.tablesList.find(t => t.table === targetTable);
       foundTab = {
@@ -5151,6 +5563,10 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   }
 
   public toggleInSheetTool(tool: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard'): void {
+    if (tool === 'filter_wizard') {
+      this.openFilterWizard();
+      return;
+    }
     if (this.activeInSheetTool === tool) {
       this.closeInSheetWorkbench();
       return;
@@ -5205,19 +5621,25 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
+  public openFilterWizard(): void {
+    this.showFilterWizardModal = true;
+    this.cdr.markForCheck();
+  }
+
+  public closeFilterWizard(): void {
+    this.showFilterWizardModal = false;
+    this.cdr.markForCheck();
+  }
+
   public onOmniSearchResultSelected(event: { table: string; row: any; pk_val?: any; query?: string }): void {
     if (!event || !event.table) return;
     if (event.query) {
       this.state.dbSearchQuery.set(event.query);
       this.activeFilterRawQuery = event.query;
       this.state.columnFilters.set({});
-      this.activeInSheetTool = 'filter_wizard';
     }
     this.openTableInSheet(event.table);
     if (event.query) {
-      if (this.sheetWorkbooks[event.table]) {
-        this.sheetWorkbooks[event.table].inSheetTool = 'filter_wizard';
-      }
       setTimeout(() => {
         this.loadDataChunk(event.table, 0, 100, true);
         this.cdr.markForCheck();
@@ -5226,17 +5648,64 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  public onApplyFilterWizard(event: { criteria: any[]; rawQuery: string }): void {
-    this.activeFilterCriteriaCount = event?.criteria?.length || 0;
-    this.activeFilterRawQuery = event?.rawQuery || '';
-    if (this.activeFilterRawQuery) {
-      this.state.dbSearchQuery.set(this.activeFilterRawQuery);
+  public onApplyFilterWizard(event: { criteria: any[]; rawQuery: string; searchQuery?: string }): void {
+    const nextColFilters: { [colKey: string]: Set<any> } = {};
+    const criteriaList = Array.isArray(event?.criteria) ? event.criteria : [];
+
+    for (const rule of criteriaList) {
+      if (!rule || !rule.column) continue;
+
+      if (rule.type === 'reference' && Array.isArray(rule.selectedValues) && rule.selectedValues.length > 0) {
+        const displaySet = new Set<any>();
+        const colMeta = this.allConfigColumns.find(c => c.name === rule.column || c.key === rule.column || c.col_name === rule.column);
+        const refTable = rule.refTable || colMeta?.ref_table;
+
+        for (const idVal of rule.selectedValues) {
+          const idStr = String(idVal).trim();
+          if (!idStr) continue;
+
+          // Match exact display string used by Grid Column Filter (SutramRefCacheService)
+          const optMatch = Array.isArray(rule.options)
+            ? rule.options.find((o: any) => String(o.value) === idStr)
+            : null;
+          let displayStr = optMatch?.display;
+
+          if (!displayStr && refTable) {
+            const refMatch = this.refCache.findRefMatch(refTable, idVal);
+            if (refMatch.found && refMatch.display) {
+              displayStr = refMatch.display;
+            }
+          }
+
+          displaySet.add(displayStr || idStr);
+        }
+
+        if (displaySet.size > 0) {
+          nextColFilters[rule.column] = displaySet;
+        }
+      } else if (rule.operator === 'in' && Array.isArray(rule.selectedValues) && rule.selectedValues.length > 0) {
+        nextColFilters[rule.column] = new Set(rule.selectedValues.map((v: any) => String(v)));
+      } else if (rule.type === 'text' && rule.operator === 'exact' && rule.value !== null && rule.value !== undefined && String(rule.value).trim() !== '') {
+        nextColFilters[rule.column] = new Set([String(rule.value).trim()]);
+      }
     }
+
+    this.state.columnFilters.set(nextColFilters);
+    if (Object.keys(nextColFilters).length > 0 && !this.state.filtersEnabled()) {
+      this.state.filtersEnabled.set(true);
+    }
+
+    const effectiveSearch = event?.searchQuery !== undefined ? event.searchQuery : (event?.rawQuery || '');
+    this.activeFilterRawQuery = effectiveSearch;
+    this.state.dbSearchQuery.set(effectiveSearch);
+    this.updateActiveFilterBadgeCount();
+
     this.loadDataChunk(this.currentActiveTableName, 0, 100, true);
     this.cdr.markForCheck();
   }
 
   public onClearFilterWizard(): void {
+    this.state.clearAllColumnFilters();
     this.activeFilterCriteriaCount = 0;
     this.activeFilterRawQuery = '';
     this.state.dbSearchQuery.set('');

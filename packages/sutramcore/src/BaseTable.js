@@ -127,26 +127,45 @@ class BaseTable {
     }
 
     // Return distinct values and frequency counts for a given column
-    distinct(column, where = {}, { limit = null, orderBy = null } = {}) {
+    distinct(column, where = {}, { enforcedSpec = null, limit = null, orderBy = null } = {}) {
         const colName = String(column).replace(/[`"']/g, '');
         if (!this.columns[colName]) {
             throw new Error(`[sutramcore] Column "${colName}" not found in table "${this.tableName}"`);
         }
-        let sql = `SELECT \`${colName}\` AS val, COUNT(*) AS count FROM \`${this.tableName}\``;
-        const { clause, params } = this._buildWhere(where, false);
-        const whereClause = clause
-            ? `${clause} AND \`${colName}\` IS NOT NULL AND \`${colName}\` != ''`
-            : `WHERE \`${colName}\` IS NOT NULL AND \`${colName}\` != ''`;
-        sql += ` ${whereClause} GROUP BY \`${colName}\``;
+
+        const { clause, params: whereParams } = this._buildWhere(where, true);
+        const condParts = [];
+        const params = [];
+
+        if (clause) {
+            condParts.push(`(${clause.replace(/^WHERE\s+/i, '')})`);
+            params.push(...whereParams);
+        }
+        if (enforcedSpec) {
+            const specRes = this._compileSearchSpec(enforcedSpec);
+            if (specRes.sqlCondition) {
+                condParts.push(`(${specRes.sqlCondition})`);
+                params.push(...specRes.params);
+            }
+        }
+
+        const qualifiedCol = `"${this.tableName}"."${colName}"`;
+        const baseWhere = condParts.length > 0 ? condParts.join(' AND ') : '';
+
+        let sql = `SELECT ${qualifiedCol} AS val, COUNT(*) AS count FROM "${this.tableName}"`;
+        const nonBlankCond = `${qualifiedCol} IS NOT NULL AND ${qualifiedCol} != ''`;
+        sql += baseWhere ? ` WHERE ${baseWhere} AND ${nonBlankCond}` : ` WHERE ${nonBlankCond}`;
+        sql += ` GROUP BY ${qualifiedCol}`;
         if (orderBy) {
             sql += ` ORDER BY ${orderBy}`;
         } else {
-            sql += ` ORDER BY \`${colName}\` ASC`;
+            sql += ` ORDER BY ${qualifiedCol} ASC`;
         }
         if (limit) sql += ` LIMIT ${parseInt(limit, 10)}`;
         const rows = this._stmt(sql).all(...params);
 
-        const blankSql = `SELECT COUNT(*) AS count FROM \`${this.tableName}\` ${clause ? `${clause} AND` : 'WHERE'} (\`${colName}\` IS NULL OR \`${colName}\` = '')`;
+        const blankCond = `(${qualifiedCol} IS NULL OR ${qualifiedCol} = '')`;
+        const blankSql = `SELECT COUNT(*) AS count FROM "${this.tableName}" ${baseWhere ? `WHERE ${baseWhere} AND ${blankCond}` : `WHERE ${blankCond}`}`;
         const blankRow = this._stmt(blankSql).get(...params);
         const blankCount = blankRow?.count || 0;
 
@@ -161,52 +180,97 @@ class BaseTable {
     }
 
     /**
-     * Executes a polymorphic rich search query against this table using Search AST.
-     * 
-     * @param {Object} searchSpec - Search AST from OmniQueryParser or structured criteria.
+     * Unified polymorphic query & rich search compiler for this table.
+     * Combines structured `where`, OmniQuery AST, and Superior/Ownership enforced clauses
+     * in a single parameterized Core contract (supporting joins, sorting, and pagination).
+     *
+     * @param {Object} searchSpec - Enforced AST or OmniQueryParser AST (nullable)
      * @param {Object} [options]
-     * @param {number} [options.limit=25]
-     * @param {number} [options.offset=0]
+     * @param {Object|string} [options.where=null] - Structured column filters / ownership object
+     * @param {string|null} [options.orderBy=null]
+     * @param {number|null} [options.limit=25] - Pass null for unbounded/export
+     * @param {number|null} [options.offset=0]
      * @param {boolean} [options.full=false]
-     * @returns {Promise<{ tableName: string, pkName: string, totalMatches: number, rows: any[], matchedColumns: string[] }>}
+     * @param {boolean} [options.requireCriteria=false] - If true, empty criteria returns 0 matches (for Omni Spotlight)
      */
-    async search(searchSpec, { limit = 25, offset = 0, full = false } = {}) {
-        const { sqlCondition, params, matchedColumns } = this._compileSearchSpec(searchSpec);
+    async search(searchSpec, { where = null, orderBy = null, limit = 25, offset = 0, full = false, requireCriteria = false } = {}) {
+        const usePrefix = Boolean(full);
+        const { clause: whereClause, params: whereParams } = this._buildWhere(where, usePrefix);
+        const whereBody = whereClause ? whereClause.replace(/^WHERE\s+/i, '').trim() : '';
 
-        if (!sqlCondition) {
+        const { sqlCondition: specSql, params: specParams, matchedColumns } = this._compileSearchSpec(searchSpec);
+
+        const parts = [];
+        const combinedParams = [];
+        if (whereBody) {
+            parts.push(`(${whereBody})`);
+            combinedParams.push(...whereParams);
+        }
+        if (specSql) {
+            parts.push(`(${specSql})`);
+            combinedParams.push(...specParams);
+        }
+
+        if (requireCriteria && parts.length === 0) {
             return {
                 tableName: this.tableName,
                 pkName: this.pkName,
+                total: 0,
                 totalMatches: 0,
                 rows: [],
-                matchedColumns: []
+                matchedColumns: [],
+                limit,
+                offset
             };
         }
 
-        const countSql = `SELECT COUNT(*) AS total FROM "${this.tableName}" WHERE ${sqlCondition}`;
-        const totalMatches = this._stmt(countSql).get(...params)?.total || 0;
+        const combinedWhere = parts.length > 0
+            ? { __sql: parts.join(' AND '), __params: combinedParams }
+            : {};
 
-        if (totalMatches === 0) {
+        const total = this.count(combinedWhere);
+
+        if (total === 0) {
             return {
                 tableName: this.tableName,
                 pkName: this.pkName,
+                total: 0,
                 totalMatches: 0,
                 rows: [],
-                matchedColumns
+                matchedColumns,
+                limit,
+                offset
             };
         }
 
-        const limitClause = `LIMIT ${parseInt(limit, 10) || 25} OFFSET ${parseInt(offset, 10) || 0}`;
-        const dataSql = `SELECT * FROM "${this.tableName}" WHERE ${sqlCondition} ${limitClause}`;
-        const rawRows = this._stmt(dataSql).all(...params);
-        const rows = full ? this.desanitizeAll(rawRows) : rawRows;
+        // Safely qualify bare single-column orderBy clauses when joins (full: true) are active
+        let qualifiedOrderBy = orderBy;
+        if (qualifiedOrderBy && usePrefix) {
+            const m = String(qualifiedOrderBy).trim().match(/^[`"]?([a-zA-Z0-9_]+)[`"]?(?:\s+(ASC|DESC))?$/i);
+            if (m && this.columns[m[1]]) {
+                qualifiedOrderBy = `"${this.tableName}"."${m[1]}"${m[2] ? ' ' + m[2].toUpperCase() : ''}`;
+            }
+        }
+
+        const safeLimit = limit === null || limit === undefined ? null : (parseInt(limit, 10) || 25);
+        const safeOffset = offset === null || offset === undefined ? null : (parseInt(offset, 10) || 0);
+
+        const rows = this.getAll(combinedWhere, {
+            full,
+            orderBy: qualifiedOrderBy,
+            limit: safeLimit,
+            offset: safeOffset
+        });
 
         return {
             tableName: this.tableName,
             pkName: this.pkName,
-            totalMatches,
+            total,
+            totalMatches: total,
             rows,
-            matchedColumns
+            matchedColumns,
+            limit: safeLimit,
+            offset: safeOffset
         };
     }
 
@@ -253,15 +317,30 @@ class BaseTable {
                         params.push(clause.value);
                     }
                 } else if (clause.type === 'superior_default_filter') {
+                    if (clause.filterAst && !clause.filterAst.isEmpty) {
+                        const subRes = this._compileSearchSpec(clause.filterAst);
+                        if (subRes.sqlCondition) {
+                            andClauses.push(`(${subRes.sqlCondition})`);
+                            params.push(...subRes.params);
+                            subRes.matchedColumns.forEach(c => matchedColsSet.add(c));
+                        }
+                    }
                     if (Array.isArray(clause.rules)) {
                         for (const r of clause.rules) {
                             const col = resolveCol(r.field || r.column);
                             if (col && r.value !== undefined) {
+                                const qCol = `"${this.tableName}"."${col}"`;
                                 if (r.operator === 'eq' || r.operator === '=') {
-                                    andClauses.push(`"${this.tableName}"."${col}" = ?`);
+                                    andClauses.push(`${qCol} = ?`);
+                                    params.push(r.value);
+                                } else if (r.operator === 'neq' || r.operator === '!=' || r.operator === '<>') {
+                                    andClauses.push(`${qCol} != ?`);
+                                    params.push(r.value);
+                                } else if (['>', '>=', '<', '<='].includes(r.operator)) {
+                                    andClauses.push(`${qCol} ${r.operator} ?`);
                                     params.push(r.value);
                                 } else if (r.operator === 'like') {
-                                    andClauses.push(`LOWER(CAST("${this.tableName}"."${col}" AS TEXT)) LIKE ? ESCAPE '\\'`);
+                                    andClauses.push(`LOWER(CAST(${qCol} AS TEXT)) LIKE ? ESCAPE '\\'`);
                                     params.push(`%${String(r.value).toLowerCase()}%`);
                                 }
                             }
@@ -706,14 +785,26 @@ class BaseTable {
                             colKey = this.pkName;
                         }
                     }
-                    const col = prefixTable && !colKey.includes('.')
-                        ? `${this.tableName}.${colKey}`
-                        : colKey;
+                    const col = colKey.includes('.')
+                        ? colKey
+                        : (prefixTable ? `"${this.tableName}"."${colKey}"` : `"${colKey}"`);
                     const val = where[k];
                     if (Array.isArray(val)) {
                         if (val.length === 0) return '1=0'; // Safe fallback for empty array
-                        params.push(...val);
-                        return `${col} IN (${val.map(() => '?').join(', ')})`;
+                        const hasBlank = val.includes('__BLANK__') || val.includes('');
+                        const nonBlanks = val.filter(v => v !== '__BLANK__' && v !== '');
+                        const conds = [];
+                        if (nonBlanks.length > 0) {
+                            params.push(...nonBlanks);
+                            conds.push(`${col} IN (${nonBlanks.map(() => '?').join(', ')})`);
+                        }
+                        if (hasBlank) {
+                            conds.push(`(${col} IS NULL OR ${col} = '')`);
+                        }
+                        return conds.length > 0 ? `(${conds.join(' OR ')})` : '1=0';
+                    }
+                    if (val === '__BLANK__') {
+                        return `(${col} IS NULL OR ${col} = '')`;
                     }
                     if (val !== null && typeof val === 'object' && val.constructor === Object) {
                         const opKeys = Object.keys(val);

@@ -1,0 +1,413 @@
+<nav class="ribbon-tabs-nav">
+  <!-- HOME -->
+  <div class="ribbon-split-tab" [class.active]="activeTopTab === 'home'" [class.ribbon-hidden]="isRibbonCollapsed">
+    <button type="button" class="ribbon-tab-main" (click)="onLabelClick('home')"
+      [title]="isRibbonCollapsed ? 'Click to show Home ribbon' : (activeTopTab === 'home' ? 'Click again to hide ribbon' : 'Switch to Home ribbon')">
+      <i class="pi pi-home"></i>
+      <span>Home</span>
+    </button>
+    <button type="button" class="ribbon-tab-arrow" [class.menu-open]="openMenuKey === 'home'"
+      (click)="onArrowClick('home', $event)" (mouseenter)="onArrowMouseEnter('home', $event)"
+      (mouseleave)="onArrowMouseLeave()" title="Home Quick Menu">
+      <i class="pi pi-chevron-down"></i>
+    </button>
+  </div>
+
+  <!-- TABLES -->
+  <div class="ribbon-split-tab" [class.active]="activeTopTab === 'tables'" [class.ribbon-hidden]="isRibbonCollapsed">
+    <button type="button" class="ribbon-tab-main" (click)="onLabelClick('tables')"
+      [title]="isRibbonCollapsed ? 'Click to show Tables ribbon' : (activeTopTab === 'tables' ? 'Click again to hide ribbon' : 'Switch to Tables ribbon')">
+      <i class="pi pi-database"></i>
+      <span>Tables</span>
+      <span class="ribbon-badge">{{ permittedTablesCount }}</span>
+    </button>
+    <button type="button" class="ribbon-tab-arrow" [class.menu-open]="openMenuKey === 'tables'"
+      (click)="onArrowClick('tables', $event)" (mouseenter)="onArrowMouseEnter('tables', $event)"
+      (mouseleave)="onArrowMouseLeave()" title="Quick Open Table">
+      <i class="pi pi-chevron-down"></i>
+    </button>
+  </div>
+
+  <!-- REPORTS -->
+  <div class="ribbon-split-tab" [class.active]="activeTopTab === 'reports'" [class.ribbon-hidden]="isRibbonCollapsed">
+    <button type="button" class="ribbon-tab-main" (click)="onLabelClick('reports')"
+      [title]="isRibbonCollapsed ? 'Click to show Reports ribbon' : (activeTopTab === 'reports' ? 'Click again to hide ribbon' : 'Switch to Reports ribbon')">
+      <i class="pi pi-chart-bar"></i>
+      <span>Reports</span>
+      <span class="ribbon-badge">{{ reportsCount }}</span>
+    </button>
+    <button type="button" class="ribbon-tab-arrow" [class.menu-open]="openMenuKey === 'reports'"
+      (click)="onArrowClick('reports', $event)" (mouseenter)="onArrowMouseEnter('reports', $event)"
+      (mouseleave)="onArrowMouseLeave()" title="Quick Open Report">
+      <i class="pi pi-chevron-down"></i>
+    </button>
+  </div>
+
+  <!-- SETTINGS -->
+  <div class="ribbon-split-tab" [class.active]="activeTopTab === 'settings'" [class.ribbon-hidden]="isRibbonCollapsed">
+    <button type="button" class="ribbon-tab-main" (click)="onLabelClick('settings')"
+      [title]="isRibbonCollapsed ? 'Click to show Settings ribbon' : (activeTopTab === 'settings' ? 'Click again to hide ribbon' : 'Switch to Settings ribbon')">
+      <i class="pi pi-cog"></i>
+      <span>Settings</span>
+    </button>
+    <button type="button" class="ribbon-tab-arrow" [class.menu-open]="openMenuKey === 'settings'"
+      (click)="onArrowClick('settings', $event)" (mouseenter)="onArrowMouseEnter('settings', $event)"
+      (mouseleave)="onArrowMouseLeave()" title="Settings Quick Menu">
+      <i class="pi pi-chevron-down"></i>
+    </button>
+  </div>
+</nav>
+
+<!-- 1. HOME MENU (PrimeNG OverlayPanel) -->
+<p-overlayPanel #homePanel appendTo="body" [dismissable]="true" showTransitionOptions="0ms" hideTransitionOptions="0ms"
+  styleClass="sutram-studio-menu-panel" (onHide)="onPopupHide('home')">
+  <ng-template pTemplate="content">
+    <div class="studio-menu-list" (mouseenter)="cancelCloseTimer()" (mouseleave)="scheduleAutoClose()">
+      <button type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('openColumns', null, $event)">
+        <i class="pi pi-sliders-h"></i>
+        <span class="menu-lbl">Columns ({{ visibleHeadersCount }})</span>
+      </button>
+
+      <!-- Format Submenu -->
+      <div class="studio-menu-parent" (mouseenter)="activeSubmenu = 'format'">
+        <button type="button" class="studio-menu-btn" [class.sub-active]="activeSubmenu === 'format'">
+          <i class="pi pi-palette"></i>
+          <span class="menu-lbl">Format</span>
+          <i class="pi pi-angle-right sub-arrow"></i>
+        </button>
+        <div *ngIf="activeSubmenu === 'format'" class="studio-submenu-box">
+          <button type="button" class="studio-menu-btn" (click)="runAction('toggleBold', null, $event)">
+            <i class="pi" [ngClass]="isBoldActive ? 'pi-check text-primary' : 'pi-bold'"></i>
+            <span class="menu-lbl">Bold</span>
+            <span class="menu-kbd">Ctrl+B</span>
+          </button>
+          <div class="studio-menu-sep"></div>
+          <button type="button" class="studio-menu-btn" (click)="runAction('setAlign', 'left', $event)">
+            <i class="pi" [ngClass]="textAlign === 'left' ? 'pi-check text-primary' : 'pi-align-left'"></i>
+            <span class="menu-lbl">Align Left</span>
+          </button>
+          <button type="button" class="studio-menu-btn" (click)="runAction('setAlign', 'center', $event)">
+            <i class="pi" [ngClass]="textAlign === 'center' ? 'pi-check text-primary' : 'pi-align-center'"></i>
+            <span class="menu-lbl">Align Center</span>
+          </button>
+          <button type="button" class="studio-menu-btn" (click)="runAction('setAlign', 'right', $event)">
+            <i class="pi" [ngClass]="textAlign === 'right' ? 'pi-check text-primary' : 'pi-align-right'"></i>
+            <span class="menu-lbl">Align Right</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="studio-menu-sep"></div>
+
+      <button type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('openOmniSearch', null, $event)">
+        <i class="pi pi-search"></i>
+        <span class="menu-lbl">Omni-Search</span>
+        <span class="menu-kbd">Ctrl+K</span>
+      </button>
+
+      <button type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('toggleFilters', null, $event)">
+        <i class="pi" [ngClass]="filtersEnabled ? 'pi-check-square text-primary' : 'pi-filter'"></i>
+        <span class="menu-lbl">Filter Row</span>
+        <span class="menu-state">{{ filtersEnabled ? 'ON' : 'OFF' }}</span>
+      </button>
+
+      <button type="button" class="studio-menu-btn" [disabled]="!isCurrentSheetTable"
+        (mouseenter)="activeSubmenu = null" (click)="runAction('openFilterWizard', null, $event)">
+        <i class="pi pi-filter-fill"></i>
+        <span class="menu-lbl">Advance Filter Wizard</span>
+        <span *ngIf="activeFilterCriteriaCount > 0" class="menu-state">{{ activeFilterCriteriaCount }}</span>
+      </button>
+
+      <button type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('toggleSorting', null, $event)">
+        <i class="pi" [ngClass]="sortingEnabled ? 'pi-check-square text-primary' : 'pi-sort-alt'"></i>
+        <span class="menu-lbl">Sorting</span>
+        <span class="menu-state">{{ sortingEnabled ? 'ON' : 'OFF' }}</span>
+      </button>
+
+      <div class="studio-menu-sep"></div>
+
+      <button *ngIf="!isCurrentSheetRough" type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('refreshData', null, $event)">
+        <i class="pi pi-refresh"></i>
+        <span class="menu-lbl">Refresh from DB</span>
+      </button>
+
+      <button type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('openFileManager', null, $event)">
+        <i class="pi pi-folder-open"></i>
+        <span class="menu-lbl">Open File / Sheets...</span>
+      </button>
+
+      <button type="button" class="studio-menu-btn" [disabled]="isExportingExcel" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('exportExcel', null, $event)">
+        <i class="pi" [ngClass]="isExportingExcel ? 'pi-spin pi-spinner' : 'pi-download'"></i>
+        <span class="menu-lbl">{{ isExportingExcel ? 'Exporting...' : 'Export to Excel' }}</span>
+      </button>
+
+      <button type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('clearSheet', null, $event)">
+        <i class="pi pi-eraser"></i>
+        <span class="menu-lbl">Clear Sheet</span>
+      </button>
+
+      <div class="studio-menu-sep"></div>
+
+      <!-- Freeze Panes Submenu -->
+      <div class="studio-menu-parent" (mouseenter)="activeSubmenu = 'freeze'">
+        <button type="button" class="studio-menu-btn" [class.sub-active]="activeSubmenu === 'freeze'">
+          <i class="pi pi-lock"></i>
+          <span class="menu-lbl">Freeze Panes</span>
+          <i class="pi pi-angle-right sub-arrow"></i>
+        </button>
+        <div *ngIf="activeSubmenu === 'freeze'" class="studio-submenu-box">
+          <button type="button" class="studio-menu-btn" (click)="runAction('toggleHeaderFreeze', null, $event)">
+            <i class="pi" [ngClass]="isHeaderFrozen ? 'pi-check text-primary' : 'pi-bars'"></i>
+            <span class="menu-lbl">Freeze Header Row</span>
+          </button>
+          <button type="button" class="studio-menu-btn" (click)="runAction('toggleActiveColFreeze', null, $event)">
+            <i class="pi" [ngClass]="frozenColCount > 0 ? 'pi-check text-primary' : 'pi-lock'"></i>
+            <span class="menu-lbl">{{ frozenColCount > 0 ? ('Frozen Cols (' + frozenColCount + ')') : 'Freeze Active
+              Column' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Security Submenu (Password columns only) -->
+      <div *ngIf="isPasswordColumnActive" class="studio-menu-parent" (mouseenter)="activeSubmenu = 'security'">
+        <button type="button" class="studio-menu-btn" [class.sub-active]="activeSubmenu === 'security'">
+          <i class="pi pi-shield"></i>
+          <span class="menu-lbl">Security</span>
+          <i class="pi pi-angle-right sub-arrow"></i>
+        </button>
+        <div *ngIf="activeSubmenu === 'security'" class="studio-submenu-box">
+          <button type="button" class="studio-menu-btn" (click)="runAction('toggleActiveColumnMask', null, $event)">
+            <i class="pi" [ngClass]="isCurrentColumnUnmasked ? 'pi-lock' : 'pi-lock-open'"></i>
+            <span class="menu-lbl">{{ isCurrentColumnUnmasked ? 'Mask Column' : 'Unmask Column' }}</span>
+          </button>
+          <button type="button" class="studio-menu-btn" (click)="runAction('toggleActiveCellMask', null, $event)">
+            <i class="pi" [ngClass]="isCurrentCellUnmasked ? 'pi-eye-slash' : 'pi-eye'"></i>
+            <span class="menu-lbl">{{ isCurrentCellUnmasked ? 'Mask Cell' : 'Unmask Cell' }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </ng-template>
+</p-overlayPanel>
+
+<!-- 2. TABLES MENU (Same sleek Home look & feel + hover submenu per table) -->
+<p-overlayPanel #tablesPanel appendTo="body" [dismissable]="true" showTransitionOptions="0ms"
+  hideTransitionOptions="0ms" styleClass="sutram-studio-menu-panel" (onShow)="focusCatalogSearch('tables')"
+  (onHide)="onPopupHide('tables')">
+  <ng-template pTemplate="content">
+    <div class="studio-menu-list catalog-menu-wrap" (mouseenter)="cancelCloseTimer()"
+      (mouseleave)="scheduleAutoClose(); hoveredTable = null">
+      <!-- Compact Search Filter -->
+      <div class="catalog-search-row" (mouseenter)="hoveredTable = null">
+        <span class="p-input-icon-left">
+          <i class="pi pi-search"></i>
+          <input #tablesSearchInput type="text" pInputText class="studio-menu-search-inp" placeholder="Search tables..."
+            [(ngModel)]="tableMenuFilter" (keydown.escape)="hideAllPopups()">
+        </span>
+      </div>
+
+      <!-- Create New Table (Admin Only) -->
+      <button *ngIf="isAdmin" type="button" class="studio-menu-btn" (mouseenter)="hoveredTable = null"
+        (click)="triggerCreateTable($event)">
+        <i class="pi pi-plus text-primary"></i>
+        <span class="menu-lbl">New Table...</span>
+      </button>
+
+      <div *ngIf="isAdmin" class="studio-menu-sep"></div>
+
+      <!-- Scrollable Table Items (direct click opens table, hover opens submenu) -->
+      <div class="catalog-items-scroll">
+        <button *ngFor="let tbl of filteredMenuTables" type="button" class="studio-menu-btn"
+          [class.sub-active]="hoveredTable?.table === tbl.table" [class.is-open-item]="openTableNames.has(tbl.table)"
+          (mouseenter)="onTableRowHover(tbl, $event)" (click)="selectTableFromMenu(tbl.table, $event)"
+          [title]="tbl.display_name ? (tbl.display_name + ' (' + tbl.table + ')') : tbl.table">
+          <i class="pi pi-table"></i>
+          <span class="menu-lbl text-truncate">{{ tbl.display_name || tbl.table }}</span>
+          <i *ngIf="favoriteTables.has(tbl.table)" class="pi pi-star-fill item-fav-ico" title="Favorite"></i>
+          <span *ngIf="openTableNames.has(tbl.table)" class="item-open-dot" title="Sheet open"></span>
+          <i class="pi pi-angle-right sub-arrow"></i>
+        </button>
+
+        <div *ngIf="filteredMenuTables.length === 0" class="catalog-empty">
+          No tables match "{{ tableMenuFilter }}"
+        </div>
+      </div>
+
+      <!-- Floating Submenu for Hovered Table (Edit / Favorite / Delete) -->
+      <div *ngIf="hoveredTable" class="studio-submenu-box catalog-submenu-float" [style.top.px]="hoveredTableTop">
+        <button *ngIf="isAdmin" type="button" class="studio-menu-btn"
+          (click)="runAction('editTable', hoveredTable.table, $event)">
+          <i class="pi pi-pencil"></i>
+          <span class="menu-lbl">Edit Table</span>
+        </button>
+        <button type="button" class="studio-menu-btn"
+          (click)="runAction('toggleFavoriteTable', hoveredTable.table, $event, true)">
+          <i class="pi"
+            [ngClass]="favoriteTables.has(hoveredTable.table) ? 'pi-star-fill item-fav-ico' : 'pi-star'"></i>
+          <span class="menu-lbl">{{ favoriteTables.has(hoveredTable.table) ? 'Remove Favorite' : 'Add to Favorites'
+            }}</span>
+        </button>
+        <div *ngIf="isAdmin" class="studio-menu-sep"></div>
+        <button *ngIf="isAdmin" type="button" class="studio-menu-btn menu-danger"
+          (click)="runAction('deleteTable', { table: hoveredTable.table, displayName: hoveredTable.display_name || hoveredTable.table }, $event)">
+          <i class="pi pi-trash"></i>
+          <span class="menu-lbl">Delete Table</span>
+        </button>
+      </div>
+    </div>
+  </ng-template>
+</p-overlayPanel>
+
+<!-- 3. REPORTS MENU (Same sleek Home look & feel + hover submenu) -->
+<p-overlayPanel #reportsPanel appendTo="body" [dismissable]="true" showTransitionOptions="0ms"
+  hideTransitionOptions="0ms" styleClass="sutram-studio-menu-panel" (onShow)="focusCatalogSearch('reports')"
+  (onHide)="onPopupHide('reports')">
+  <ng-template pTemplate="content">
+    <div class="studio-menu-list catalog-menu-wrap" (mouseenter)="cancelCloseTimer()"
+      (mouseleave)="scheduleAutoClose(); hoveredReport = null">
+      <div *ngIf="reports.length > 0" class="catalog-search-row" (mouseenter)="hoveredReport = null">
+        <span class="p-input-icon-left">
+          <i class="pi pi-search"></i>
+          <input #reportsSearchInput type="text" pInputText class="studio-menu-search-inp"
+            placeholder="Search reports..." [(ngModel)]="reportMenuFilter" (keydown.escape)="hideAllPopups()">
+        </span>
+      </div>
+
+      <div class="catalog-items-scroll">
+        <button *ngFor="let rep of filteredMenuReports" type="button" class="studio-menu-btn"
+          [class.sub-active]="hoveredReport?.id === rep.id" [class.is-open-item]="openReportIds.has(rep.id)"
+          (mouseenter)="onReportRowHover(rep, $event)" (click)="selectReportFromMenu(rep, $event)"
+          [title]="(rep.display_name || rep.title || rep.table || rep.id) + ' — ' + (rep.desc || '')">
+          <i class="pi" [ngClass]="rep.icon || 'pi-chart-bar'"></i>
+          <span class="menu-lbl text-truncate">{{ rep.display_name || rep.title || rep.table || rep.id }}</span>
+          <i *ngIf="favoriteReports.has(rep.id)" class="pi pi-star-fill item-fav-ico" title="Favorite"></i>
+          <span *ngIf="openReportIds.has(rep.id)" class="item-open-dot" title="Open"></span>
+          <i class="pi pi-angle-right sub-arrow"></i>
+        </button>
+
+        <div *ngIf="reports.length === 0" class="catalog-empty">
+          No dynamic reports available
+        </div>
+        <div *ngIf="reports.length > 0 && filteredMenuReports.length === 0" class="catalog-empty">
+          No reports match "{{ reportMenuFilter }}"
+        </div>
+      </div>
+
+      <!-- Floating Submenu for Hovered Report -->
+      <div *ngIf="hoveredReport" class="studio-submenu-box catalog-submenu-float" [style.top.px]="hoveredReportTop">
+        <button type="button" class="studio-menu-btn" (click)="selectReportFromMenu(hoveredReport, $event)">
+          <i class="pi pi-external-link"></i>
+          <span class="menu-lbl">Open Report</span>
+        </button>
+        <button type="button" class="studio-menu-btn" (click)="onToggleFavReport(hoveredReport.id, $event)">
+          <i class="pi" [ngClass]="favoriteReports.has(hoveredReport.id) ? 'pi-star-fill item-fav-ico' : 'pi-star'"></i>
+          <span class="menu-lbl">{{ favoriteReports.has(hoveredReport.id) ? 'Remove Favorite' : 'Add to Favorites'
+            }}</span>
+        </button>
+      </div>
+    </div>
+  </ng-template>
+</p-overlayPanel>
+
+<!-- 4. SETTINGS MENU (PrimeNG OverlayPanel) -->
+<p-overlayPanel #settingsPanel appendTo="body" [dismissable]="true" showTransitionOptions="0ms"
+  hideTransitionOptions="0ms" styleClass="sutram-studio-menu-panel" (onHide)="onPopupHide('settings')">
+  <ng-template pTemplate="content">
+    <div class="studio-menu-list" (mouseenter)="cancelCloseTimer()" (mouseleave)="scheduleAutoClose()">
+      <div class="studio-menu-header">
+        <i class="pi pi-file"></i>
+        <span class="text-truncate">{{ currentActiveSheetTitle || 'Active Sheet' }}</span>
+      </div>
+
+      <button *ngIf="isCurrentSheetTable" type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('openColumns', null, $event)">
+        <i class="pi pi-sliders-h"></i>
+        <span class="menu-lbl">Columns &amp; Layout...</span>
+      </button>
+
+      <button *ngIf="isCurrentSheetTable && isAdmin" type="button" class="studio-menu-btn"
+        (mouseenter)="activeSubmenu = null" (click)="runAction('openDefaultFilters', null, $event)">
+        <i class="pi pi-shield"></i>
+        <span class="menu-lbl">Default Filters...</span>
+      </button>
+
+      <div *ngIf="isCurrentSheetTable && isAdmin" class="studio-menu-sep"></div>
+
+      <button *ngIf="isCurrentSheetTable && isAdmin" type="button" class="studio-menu-btn"
+        (mouseenter)="activeSubmenu = null" (click)="runAction('toggleInSheetTool', 'ui_sutras', $event)">
+        <i class="pi" [ngClass]="activeInSheetTool === 'ui_sutras' ? 'pi-check-circle text-primary' : 'pi-desktop'"></i>
+        <span class="menu-lbl">UI Triggers (Formulas)</span>
+      </button>
+
+      <button *ngIf="isCurrentSheetTable && isAdmin" type="button" class="studio-menu-btn"
+        (mouseenter)="activeSubmenu = null" (click)="runAction('toggleInSheetTool', 'db_triggers', $event)">
+        <i class="pi"
+          [ngClass]="activeInSheetTool === 'db_triggers' ? 'pi-check-circle text-primary' : 'pi-database'"></i>
+        <span class="menu-lbl">DB Triggers (SQL)</span>
+      </button>
+
+      <div *ngIf="isCurrentSheetTable" class="studio-menu-sep"></div>
+
+      <button *ngIf="canUseOcr" type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('openVision', null, $event)">
+        <i class="pi pi-camera"></i>
+        <span class="menu-lbl">AI Vision OCR Scan...</span>
+      </button>
+
+      <!-- Boolean Style Submenu -->
+      <div class="studio-menu-parent" (mouseenter)="activeSubmenu = 'bool'">
+        <button type="button" class="studio-menu-btn" [class.sub-active]="activeSubmenu === 'bool'">
+          <i class="pi pi-check-square"></i>
+          <span class="menu-lbl">Boolean Style</span>
+          <i class="pi pi-angle-right sub-arrow"></i>
+        </button>
+        <div *ngIf="activeSubmenu === 'bool'" class="studio-submenu-box">
+          <button type="button" class="studio-menu-btn" (click)="runAction('setBooleanStyle', 'checkbox', $event)">
+            <i class="pi"
+              [ngClass]="booleanDisplayStyle === 'checkbox' ? 'pi-check text-primary' : 'pi-check-square'"></i>
+            <span class="menu-lbl">Checkbox</span>
+          </button>
+          <button type="button" class="studio-menu-btn" (click)="runAction('setBooleanStyle', 'badge', $event)">
+            <i class="pi" [ngClass]="booleanDisplayStyle === 'badge' ? 'pi-check text-primary' : 'pi-tag'"></i>
+            <span class="menu-lbl">Badge (Yes / No)</span>
+          </button>
+        </div>
+      </div>
+
+      <div *ngIf="isAdmin" class="studio-menu-sep"></div>
+
+      <button *ngIf="isAdmin" type="button" class="studio-menu-btn" (mouseenter)="activeSubmenu = null"
+        (click)="runAction('openUsersPermissions', null, $event)">
+        <i class="pi pi-users"></i>
+        <span class="menu-lbl">Users &amp; Rights Matrix...</span>
+      </button>
+
+      <!-- Reminders Submenu -->
+      <div *ngIf="isAdmin" class="studio-menu-parent" (mouseenter)="activeSubmenu = 'reminders'">
+        <button type="button" class="studio-menu-btn" [class.sub-active]="activeSubmenu === 'reminders'">
+          <i class="pi pi-bell"></i>
+          <span class="menu-lbl">Reminders</span>
+          <i class="pi pi-angle-right sub-arrow"></i>
+        </button>
+        <div *ngIf="activeSubmenu === 'reminders'" class="studio-submenu-box">
+          <button type="button" class="studio-menu-btn" (click)="runAction('openReminderManager', null, $event)">
+            <i class="pi pi-sliders-h"></i>
+            <span class="menu-lbl">Manage Rules...</span>
+          </button>
+          <button type="button" class="studio-menu-btn" (click)="runAction('openReminderResults', null, $event)">
+            <i class="pi pi-bell"></i>
+            <span class="menu-lbl">View Reminders Sheet</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </ng-template>
+</p-overlayPanel>

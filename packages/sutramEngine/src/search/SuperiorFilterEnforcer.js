@@ -22,18 +22,21 @@
 
 'use strict';
 
+const OmniQueryParser = require('./OmniQueryParser');
+
 class SuperiorFilterEnforcer {
   /**
-   * Merges a Superior Default Filter with user-supplied search AST / criteria.
-   * 
+   * Merges Superior Default Filter(s) with user-supplied search AST / criteria.
+   *
    * @param {Object} options
    * @param {string} options.tableName - Target table name.
-   * @param {Object} [options.defaultFilter] - Configured default filter AST/spec.
+   * @param {Object|Array} [options.defaultFilter] - Single or array of default filter specs.
+   * @param {Array} [options.defaultFilters] - Array of active default filter specs.
    * @param {Object} [options.userCriteria] - User's dynamic criteria / search AST.
    * @param {Object} [options.userContext] - { user_id, role, data_scope }
    * @returns {Object} Enforced Criteria AST to be delegated to sutramcore.
    */
-  static enforce({ tableName, defaultFilter = null, userCriteria = null, userContext = null } = {}) {
+  static enforce({ tableName, defaultFilter = null, defaultFilters = null, userCriteria = null, userContext = null } = {}) {
     const clauses = [];
 
     // 1. Enforce Per-Table Row Ownership Scope if configured
@@ -46,14 +49,38 @@ class SuperiorFilterEnforcer {
       });
     }
 
-    // 2. Enforce Admin-Configured Superior Default Filter
-    if (defaultFilter && defaultFilter.enabled !== false) {
-      clauses.push({
-        type: 'superior_default_filter',
-        name: defaultFilter.name || 'Default Partition',
-        locked_by_admin: !!defaultFilter.locked_by_admin,
-        rules: defaultFilter.rules || []
-      });
+    // 2. Enforce Admin-Configured Superior Default Filter(s)
+    const activeDefaults = [];
+    if (Array.isArray(defaultFilters)) {
+      activeDefaults.push(...defaultFilters);
+    } else if (Array.isArray(defaultFilter)) {
+      activeDefaults.push(...defaultFilter);
+    } else if (defaultFilter && typeof defaultFilter === 'object') {
+      activeDefaults.push(defaultFilter);
+    }
+
+    for (const df of activeDefaults) {
+      if (!df || df.enabled === false || df.isActive === false || df.is_active === 0 || df.is_default === 0) continue;
+
+      let filterAst = df.filterAst && !Array.isArray(df.filterAst) ? df.filterAst : null;
+      const expr = df.filter_expr || df.filterExpr || '';
+      if (!filterAst && expr && typeof expr === 'string' && expr.trim()) {
+        filterAst = OmniQueryParser.parse(expr.trim());
+      }
+
+      const rules = Array.isArray(df.rules)
+        ? df.rules
+        : (Array.isArray(df.filterAst) ? df.filterAst : []);
+
+      if ((filterAst && !filterAst.isEmpty) || rules.length > 0) {
+        clauses.push({
+          type: 'superior_default_filter',
+          name: df.name || df.filterName || df.filter_name || 'Default Partition',
+          locked_by_admin: !!(df.locked_by_admin || df.lockedByAdmin),
+          filterAst,
+          rules
+        });
+      }
     }
 
     // 3. Attach User's Dynamic Query

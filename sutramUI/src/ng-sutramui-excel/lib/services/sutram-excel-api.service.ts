@@ -234,6 +234,25 @@ export class SutramExcelApiService {
   }
 
   /**
+   * GET /references/:table - Dynamically fetch tables with Foreign Keys pointing to `:table`
+   */
+  public getReferencingTables(tableName: string): Observable<Array<{
+    table: string;
+    display_name: string;
+    fkCol: string;
+    fkName: string;
+    fkLabel: string;
+    refCol: string;
+    hasMultipleFks?: boolean;
+  }>> {
+    return this.http.get<ApiResponse<any[]>>(
+      this.buildUrl(`/references/${encodeURIComponent(tableName)}`)
+    ).pipe(
+      map(res => Array.isArray(res?.result) ? res.result : [])
+    );
+  }
+
+  /**
    * POST /verify/:table - Server-side FK matching, Unicode normalization, and dictionary check
    */
   public verifyRows(

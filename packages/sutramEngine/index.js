@@ -94,5 +94,6 @@ module.exports = {
   ReminderManager: require('./src/ReminderManager'),
   DatabaseAdopter: require('./src/DatabaseAdopter'),
   OmniQueryParser: require('./src/search/OmniQueryParser'),
-  SuperiorFilterEnforcer: require('./src/search/SuperiorFilterEnforcer')
+  SuperiorFilterEnforcer: require('./src/search/SuperiorFilterEnforcer'),
+  FilterManager: require('./src/search/FilterManager')
 };

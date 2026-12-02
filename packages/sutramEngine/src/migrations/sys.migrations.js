@@ -573,6 +573,47 @@ module.exports = [
          SELECT t._id, 'column_name', 'Column Name', 'string', 1, 0, NULL, 2, 1 FROM sys_table t WHERE t.table_name = 'sys_column_security'`,
         `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
          SELECT t._id, 'secret_hash', 'Secret Hash', 'string', 1, 0, NULL, 3, 1 FROM sys_table t WHERE t.table_name = 'sys_column_security'`
+    ],
+
+    // ── version 11 — sys_table_filters managed in sys_ schema ─
+    [
+        `CREATE TABLE IF NOT EXISTS sys_table_filters (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            table_name      TEXT NOT NULL,
+            filter_name     TEXT NOT NULL,
+            filter_ast      TEXT,
+            filter_expr     TEXT,
+            is_active       INTEGER DEFAULT 1,
+            locked_by_admin INTEGER DEFAULT 0,
+            created_by      TEXT,
+            created_at      TEXT,
+            updated_at      TEXT
+        )`,
+        `ALTER TABLE sys_table_filters ADD COLUMN filter_expr TEXT`,
+
+        `INSERT OR IGNORE INTO sys_table (table_name, label, description, is_system, active)
+         VALUES ('sys_table_filters', 'Table Default Filters', 'Superior default filters and security partitioning', 1, 1)`,
+
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'id', 'ID', 'number', 0, 1, NULL, 0, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`,
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'table_name', 'Table Name', 'string', 1, 0, NULL, 1, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`,
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'filter_name', 'Filter Name', 'string', 1, 0, NULL, 2, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`,
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'filter_ast', 'Filter AST', 'string', 0, 0, NULL, 3, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`,
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'filter_expr', 'Filter Expression', 'string', 0, 0, NULL, 4, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`,
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'is_active', 'Is Active', 'boolean', 0, 0, '1', 5, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`,
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'locked_by_admin', 'Locked By Admin', 'boolean', 0, 0, '0', 6, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`,
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'created_by', 'Created By', 'string', 0, 0, NULL, 7, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`,
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'created_at', 'Created At', 'string', 0, 0, NULL, 8, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`,
+        `INSERT OR IGNORE INTO sys_column (table_id, column_name, label, col_type, is_required, is_pk, default_value, sort_order, active)
+         SELECT t._id, 'updated_at', 'Updated At', 'string', 0, 0, NULL, 9, 1 FROM sys_table t WHERE t.table_name = 'sys_table_filters'`
     ]
 
 ];
