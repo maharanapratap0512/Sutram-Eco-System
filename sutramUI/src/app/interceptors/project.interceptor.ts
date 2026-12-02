@@ -94,7 +94,7 @@ export class ProjectHttpInterceptor implements HttpInterceptor {
       headers = headers.set('x-lan-token', lanToken);
     }
 
-    const isProjectLoginCall = request.url.includes('/_sutram/auth/login');
+    const isProjectLoginCall = request.url.includes('/_sutram/auth/login') || request.url.includes('/_sutram/auth/auto-login');
     if (projectToken && !isProjectLoginCall && !headers.has('x-project-token')) {
       headers = headers.set('x-project-token', projectToken);
     }

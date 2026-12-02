@@ -97,8 +97,13 @@ export class AppComponent implements OnInit, OnDestroy {
       }
     } catch {}
 
+    let isFirstProjectEmit = true;
     this.subs.push(
       this.projectContext.activeProject$.subscribe(activeProj => {
+        if (isFirstProjectEmit) {
+          isFirstProjectEmit = false;
+          return;
+        }
         if (!activeProj && this.isStudioMounted) {
           this.isStudioMounted = false;
           this.tablesList = [];

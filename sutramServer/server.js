@@ -650,9 +650,9 @@ app.use('/_sutram/master', masterRouter);
 const schemaRouter = express.Router();
 const authRouter = express.Router();
 
-// Enforce authenticated project session on all schemaRouter endpoints (except /auth/login which requires Master/LAN auth)
+// Enforce authenticated project session on all schemaRouter endpoints (except /auth/login & /auth/auto-login which require Master/LAN auth)
 schemaRouter.use((req, res, next) => {
-  if (req.path === '/auth/login') {
+  if (req.path === '/auth/login' || req.path === '/auth/auto-login') {
     return requireMasterAuth({ allowLan: true })(req, res, next);
   }
   return requireProjectAuth(req, res, next);
@@ -1271,6 +1271,19 @@ authRouter.post('/set-column-security', requireProjectAuth, requireProjectAdmin,
 schemaRouter.post('/auth/verify-unmask', handleVerifyUnmask);
 schemaRouter.post('/auth/set-column-security', requireProjectAdmin, handleSetColumnSecurity);
 
+function buildProjectAuthPayload(slug, authRes) {
+  const projectToken = projectManager.sessionManager.issueProjectToken(slug, authRes.user);
+  return {
+    user: {
+      ...authRes.user,
+      can_ocr: authRes.user.can_ocr === 1
+    },
+    rights: authRes.rights,
+    token: projectToken,
+    projectSlug: slug
+  };
+}
+
 /**
  * POST /api/_sutram/auth/login
  * Validates in-project user (supports blank password) & issues signed project session token
@@ -1297,18 +1310,44 @@ async function handleProjectUserLogin(req, res) {
       return res.status(401).json({ success: false, error: 'अमान्य यूज़रनेम या पासवर्ड (Invalid username or password)' });
     }
 
-    const projectToken = projectManager.sessionManager.issueProjectToken(slug, authRes.user);
     return res.json({
       success: true,
-      result: {
-        user: {
-          ...authRes.user,
-          can_ocr: authRes.user.can_ocr === 1
-        },
-        rights: authRes.rights,
-        token: projectToken,
-        projectSlug: slug
-      }
+      result: buildProjectAuthPayload(slug, authRes)
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+/**
+ * POST /api/_sutram/auth/auto-login
+ * Checks if active project permits direct blank-password entry and issues a signed token automatically.
+ */
+async function handleProjectAutoLogin(req, res) {
+  try {
+    const activeInfo = await getActiveProject(req);
+    const slug = activeInfo.project?.project_slug || getRequestProjectSlug(req, activeInfo);
+
+    if (req.masterUser && !projectManager.userHasProjectAccess(req.masterUser._id, slug)) {
+      return res.status(403).json({ success: false, error: 'You do not have access to this project.' });
+    }
+    if (req.lanSession && req.lanSession.projectId && req.lanSession.projectId !== slug) {
+      return res.status(403).json({ success: false, error: 'LAN token does not grant access to this project.' });
+    }
+
+    const preferredUser = req.masterUser?.username || 'admin';
+    const authRes = activeInfo.engine?.auth
+      ? await activeInfo.engine.auth.verifyBlankPasswordAutoLogin(preferredUser)
+      : null;
+
+    if (!authRes) {
+      return res.json({ success: true, autoLogin: false, requiresPassword: true });
+    }
+
+    return res.json({
+      success: true,
+      autoLogin: true,
+      result: buildProjectAuthPayload(slug, authRes)
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1338,8 +1377,10 @@ async function handleGetProjectUserMe(req, res) {
 }
 
 authRouter.post('/login', requireMasterAuth({ allowLan: true }), handleProjectUserLogin);
+authRouter.post('/auto-login', requireMasterAuth({ allowLan: true }), handleProjectAutoLogin);
 authRouter.get('/me', requireProjectAuth, handleGetProjectUserMe);
 schemaRouter.post('/auth/login', handleProjectUserLogin);
+schemaRouter.post('/auth/auto-login', handleProjectAutoLogin);
 schemaRouter.get('/auth/me', handleGetProjectUserMe);
 
 /**

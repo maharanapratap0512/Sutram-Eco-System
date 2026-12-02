@@ -381,6 +381,8 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   public lockPassword: string = '';
   public lockErrorMessage: string = '';
   public isLockAuthenticating: boolean = false;
+  public isCheckingAuth: boolean = false;
+  private _manualLockTriggered: boolean = false;
 
   public get isProjectAuthenticated(): boolean {
     if (!this.enableAuth) return true;
@@ -1483,22 +1485,26 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         const parsed = JSON.parse(rawSessions);
         const sess = parsed?.[slug];
         if (sess && sess.token && sess.user) {
-          this.projectSessionToken = sess.token;
-          // Verify token strictly with backend before unlocking & loading any data
+          this._manualLockTriggered = false;
+          // Optimistically restore session immediately so ng serve/page refresh never flashes lock screen
+          this._applyAuthenticatedResult({
+            user: sess.user,
+            rights: sess.rights || [],
+            token: sess.token
+          }, false);
+
+          // Verify live user & refresh permissions quietly in background
           this.api.getMe().subscribe({
             next: (res) => {
               if (res && res.success && res.result?.user) {
-                this._applyAuthenticatedResult({
-                  user: res.result.user,
-                  rights: res.result.rights || [],
-                  token: sess.token
-                }, false);
-              } else {
-                this.lockSession();
+                this._syncLiveSessionUser(res.result.user, res.result.rights || [], sess.token);
               }
             },
-            error: () => {
-              this.lockSession();
+            error: (err) => {
+              // Only lock out on explicit 401 unauthorized; survive transient reload/proxy hiccups
+              if (err?.status === 401) {
+                this.lockSession();
+              }
             }
           });
           return;
@@ -1506,11 +1512,74 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       }
     } catch {}
 
-    // No valid session in sessionStorage -> keep opaque Project Lock Gate up with zero API/data fetches
+    // No valid session in sessionStorage -> attempt blank-password auto-login unless user explicitly locked
     this.currentUser = null;
     this.projectSessionToken = '';
     this.tablesList = [];
+
+    if (!this._manualLockTriggered) {
+      this.isCheckingAuth = true;
+      this.cdr.markForCheck();
+      this.api.autoLogin().subscribe({
+        next: (res) => {
+          this.isCheckingAuth = false;
+          if (res && res.success && res.autoLogin && res.result?.user && res.result?.token) {
+            this._applyAuthenticatedResult(res.result, true);
+          } else {
+            this.cdr.markForCheck();
+          }
+        },
+        error: () => {
+          this.isCheckingAuth = false;
+          this.cdr.markForCheck();
+        }
+      });
+      return;
+    }
+
     this.cdr.markForCheck();
+  }
+
+  private _syncLiveSessionUser(user: any, rights: any[], token: string): void {
+    const slug = this.getResolvedProjectSlug();
+    this.currentUser = {
+      _id: user._id,
+      username: user.username,
+      display_name: user.display_name || user.username,
+      role: user.role || 'author',
+      can_ocr: user.can_ocr !== undefined ? user.can_ocr : 1
+    };
+    this._syncUserRightsMap(rights);
+    this.applyUserRightsToCurrentView();
+
+    if (slug && token) {
+      try {
+        const raw = sessionStorage.getItem('sutram_project_sessions');
+        const map = raw ? JSON.parse(raw) : {};
+        map[slug] = {
+          projectSlug: slug,
+          user: this.currentUser,
+          rights: rights || [],
+          token
+        };
+        sessionStorage.setItem('sutram_project_sessions', JSON.stringify(map));
+      } catch {}
+    }
+    this.cdr.markForCheck();
+  }
+
+  private _syncUserRightsMap(rights: any[]): void {
+    this.currentUserRightsMap.clear();
+    if (Array.isArray(rights)) {
+      rights.forEach((r: any) => {
+        this.currentUserRightsMap.set(r.table_name, {
+          can_view: r.can_view !== 0 && r.can_view !== false,
+          can_edit: r.can_edit !== 0 && r.can_edit !== false,
+          can_delete: r.can_delete !== 0 && r.can_delete !== false,
+          can_unmask: r.can_unmask !== 0 && r.can_unmask !== false
+        });
+      });
+    }
   }
 
   private _initializeAuthenticatedWorkspace(): void {
@@ -2085,6 +2154,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   }
 
   public lockSession(): void {
+    this._manualLockTriggered = true;
     const slug = this.getResolvedProjectSlug();
     this.currentUser = null;
     this.projectSessionToken = '';
@@ -2164,6 +2234,8 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
   private _applyAuthenticatedResult(result: { user: any; rights: any[]; token?: string }, emitEvent: boolean = true): void {
     if (!result || !result.user) return;
+    this._manualLockTriggered = false;
+    this.isCheckingAuth = false;
     const slug = this.getResolvedProjectSlug();
     const token = result.token || result.user?.token || this.projectSessionToken || '';
     this.currentUser = {
@@ -2189,17 +2261,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       } catch {}
     }
 
-    this.currentUserRightsMap.clear();
-    if (Array.isArray(result.rights)) {
-      result.rights.forEach((r: any) => {
-        this.currentUserRightsMap.set(r.table_name, {
-          can_view: r.can_view !== 0 && r.can_view !== false,
-          can_edit: r.can_edit !== 0 && r.can_edit !== false,
-          can_delete: r.can_delete !== 0 && r.can_delete !== false,
-          can_unmask: r.can_unmask !== 0 && r.can_unmask !== false
-        });
-      });
-    }
+    this._syncUserRightsMap(result.rights || []);
 
     if (emitEvent && slug) {
       this.sessionAuthenticated.emit({

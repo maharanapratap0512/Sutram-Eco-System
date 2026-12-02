@@ -1531,7 +1531,15 @@
   <!-- Opaque Full-Canvas Project Lock Gate (Shown until project user authenticates) -->
   <ng-template #projectLockScreen>
     <div class="project-lock-gate">
-      <div class="project-lock-card">
+      <div class="project-lock-card" *ngIf="isCheckingAuth">
+        <div class="lock-icon-badge">
+          <i class="pi pi-spin pi-spinner"></i>
+        </div>
+        <h2 class="lock-title">Opening Workspace...</h2>
+        <p class="lock-subtitle">Verifying project access cleanly</p>
+      </div>
+
+      <div class="project-lock-card" *ngIf="!isCheckingAuth">
         <div class="lock-icon-badge">
           <i class="pi pi-lock"></i>
         </div>

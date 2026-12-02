@@ -493,6 +493,13 @@ export class SutramExcelApiService {
   }
 
   /**
+   * POST /api/_sutram/auth/auto-login
+   */
+  public autoLogin(): Observable<ApiResponse<{ user: any; rights: any[]; token?: string }> & { autoLogin?: boolean; requiresPassword?: boolean }> {
+    return this.http.post<any>(this.buildApiUrl('/api/_sutram/auth/auto-login'), {});
+  }
+
+  /**
    * GET /api/_sutram/auth/me
    */
   public getMe(user?: string | number): Observable<ApiResponse<{ user: any; rights: any[]; token?: string }>> {

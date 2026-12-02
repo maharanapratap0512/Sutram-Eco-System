@@ -502,6 +502,34 @@ class AuthManager {
         return { user, rights };
     }
 
+    async verifyBlankPasswordAutoLogin(preferredUsername = null) {
+        await this.ensureDefaultAdmin();
+
+        const candidates = [];
+        const pushCandidate = (u) => {
+            const clean = String(u || '').trim();
+            if (clean && !candidates.includes(clean)) {
+                candidates.push(clean);
+            }
+        };
+
+        pushCandidate(preferredUsername);
+        pushCandidate('admin');
+
+        for (const uname of candidates) {
+            const res = await this.verifyLogin(uname, '');
+            if (res && res.user) return res;
+        }
+
+        const allUsers = await this.listUsers();
+        const blankAdmin = allUsers.find(u => u.active !== 0 && u.role === 'admin' && u.is_blank_password);
+        if (blankAdmin) {
+            return await this.verifyLogin(blankAdmin.username, '');
+        }
+
+        return null;
+    }
+
     async verifyUnmask({ userId, table, column, secret = '' } = {}) {
         const cleanSecret = AuthManager.normalizePassword(secret);
 

@@ -179,8 +179,13 @@ export class ProjectContextService {
                 this.logoutMasterUser();
               }
             },
-            error: () => {
-              this.logoutMasterUser();
+            error: (err) => {
+              // Only log out when server explicitly rejects token with 401; preserve session across ng serve/proxy restarts
+              if (err?.status === 401) {
+                this.logoutMasterUser();
+              } else {
+                console.warn('[ProjectContextService] Transient /master/me check warning (session preserved):', err?.status);
+              }
             }
           });
         } else if (this.pendingLanProjectSlug) {
