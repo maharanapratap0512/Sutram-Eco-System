@@ -486,6 +486,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   };
   public currentUserRightsMap: Map<string, { can_view: boolean; can_edit: boolean; can_delete: boolean; can_unmask: boolean }> = new Map();
   public isSheetReadOnly: boolean = false;
+  public currentSheetCanImport: boolean = true;
   public currentSheetCanDelete: boolean = true;
   public loadedDbRecordCount: number = 0;
 
@@ -2981,7 +2982,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
             rowData[c] = row.cells[c]?.value;
           }
           this.allConfigColumns.forEach(c => {
-            const cell = row.cells[c.col_name] || row.cells[c.name] || (c.key ? row.cells[c.key] : undefined);
+            const cell = (c.col_name ? row.cells[c.col_name] : undefined) || row.cells[c.name] || (c.key ? row.cells[c.key] : undefined);
             if (cell && cell.value !== undefined) {
               if (c.col_name) rowData[c.col_name] = cell.value;
               if (c.name) rowData[c.name] = cell.value;
@@ -3967,6 +3968,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       next: (cfg: SutramTableConfig) => {
         if (loadToken !== this._activeSheetLoadToken) return;
         this.state.setConfig(cfg);
+        this.applyUserRightsToCurrentView();
         this.isLoadingConfig = false;
 
         // Initialize immediately with one trailing blank row so user always sees the editable sheet
@@ -5210,6 +5212,11 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     const cfg = this.state.config();
     if (!cfg || !this.selectedTableName) return;
 
+    if (this.isSheetReadOnly || !this.currentSheetCanImport) {
+      alert(`Access Restricted: Table "${this.selectedTableName}" is read-only; syncing/importing is disabled.`);
+      return;
+    }
+
     const rows = this.state.rows();
     if (rows.length === 0) return;
 
@@ -5270,6 +5277,11 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
     const cfg = this.state.config();
     if (!cfg || !this.selectedTableName) return;
+
+    if (this.isSheetReadOnly || !this.currentSheetCanImport) {
+      alert(`Access Restricted: Table "${this.selectedTableName}" is read-only; syncing/importing is disabled.`);
+      return;
+    }
 
     const rows = this.state.rows();
     const deletedIds = [...this.state.deletedRowIds()];
@@ -5411,7 +5423,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           payload[h.col_name] = val;
         });
 
-        const pkHeader = (cfg.headers || []).find((h: any) => h.is_pk || h.pk);
+        const pkHeader: any = (cfg.headers || []).find((h: any) => h.is_pk || h.pk);
         const pkCol = pkHeader ? (pkHeader.col_name || pkHeader.name) : null;
         const rowId = (pkCol && r.cells?.[pkCol]?.value !== undefined && r.cells[pkCol].value !== null && r.cells[pkCol].value !== '')
           ? r.cells[pkCol].value
@@ -5892,9 +5904,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     });
   }
 
-  public onWorkbenchUpdateReminderRule(event: { id: any; rule: any }): void {
+  public onWorkbenchUpdateReminderRule(event: { id: any; rule?: any; data?: any }): void {
     this.isSavingReminderRule = true;
-    this.api.updateReminderRule(event.id, event.rule).subscribe({
+    this.api.updateReminderRule(event.id, event.rule ?? event.data).subscribe({
       next: () => {
         this.isSavingReminderRule = false;
         this.loadReminderRules();
@@ -5981,7 +5993,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
     const mockHeaders = allConfigCols.map(c => ({
       name: c.name,
-      col_name: c.col_name,
+      col_name: c.col_name || c.name,
       type: 'string'
     }));
 
@@ -6403,28 +6415,42 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   }
 
   public applyUserRightsToCurrentView(): void {
-    if (this.isAdmin) {
-      this.isSheetReadOnly = false;
-      this.currentSheetCanDelete = true;
-      return;
-    }
     const tbl = this.currentActiveTableName;
-    if (!tbl || this.isCurrentSheetRough) {
+    if (!tbl || this.isCurrentSheetRough || this.isCurrentSheetReport) {
       this.isSheetReadOnly = false;
       this.currentSheetCanDelete = true;
+      this.currentSheetCanImport = true;
       return;
     }
+
+    const activeCfg = this.state.config();
+    const tableMeta = this.tablesList?.find((t: any) => t.table === tbl) as any;
+    const policySource = (activeCfg && activeCfg.table === tbl) ? activeCfg : tableMeta;
+
+    const cfgReadOnly = Boolean(policySource?.readOnly || policySource?.canEdit === false);
+    const cfgCanDelete = policySource ? (!policySource.readOnly && policySource.canDelete !== false) : true;
+    const cfgCanImport = policySource ? (!policySource.readOnly && policySource.canImport !== false) : true;
+
+    if (this.isAdmin) {
+      this.isSheetReadOnly = cfgReadOnly;
+      this.currentSheetCanDelete = cfgCanDelete;
+      this.currentSheetCanImport = cfgCanImport;
+      return;
+    }
+
     const rights = this.currentUserRightsMap.get(tbl);
     if (rights) {
-      this.isSheetReadOnly = !rights.can_edit;
-      this.currentSheetCanDelete = !!rights.can_delete;
+      this.isSheetReadOnly = cfgReadOnly || !rights.can_edit;
+      this.currentSheetCanDelete = cfgCanDelete && !!rights.can_delete;
+      this.currentSheetCanImport = cfgCanImport && !!rights.can_edit;
       if (!rights.can_view) {
         alert(`Access Restricted: You do not have permission to view table "${tbl}".`);
         this.switchSheet('rough_1');
       }
     } else {
-      this.isSheetReadOnly = false;
+      this.isSheetReadOnly = cfgReadOnly;
       this.currentSheetCanDelete = false;
+      this.currentSheetCanImport = cfgCanImport;
     }
   }
 

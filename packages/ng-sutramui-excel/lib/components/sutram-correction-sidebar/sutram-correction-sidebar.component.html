@@ -58,7 +58,7 @@
                 icon="pi pi-check"
                 class="p-button-sm p-button-success w-100"
                 [disabled]="!grp.resolvedDisplay"
-                (click)="resolveGroup(grp, grp.resolvedDisplay, grp.resolvedId)">
+                (click)="resolveGroup(grp, grp.resolvedDisplay || '', grp.resolvedId)">
         </button>
       </div>
     </div>

@@ -15,9 +15,15 @@ import { SutramVisionApiService } from '../../services/sutram-vision-api.service
 })
 export class VisionScannerComponent {
   @Input() isDarkMode: boolean = false;
-  @Input() targetColumns: string[] = [];
+  @Input() targetColumns: Array<string | { label?: string; value?: string }> = [];
   @Input() masterVocabulary: string[] = [];
   @Input() activeProfileLabel: string = '';
+
+  private get normalizedTargetColumns(): string[] {
+    return (this.targetColumns || [])
+      .map(c => (typeof c === 'string' ? c : (c.value || c.label || '')))
+      .filter(Boolean);
+  }
 
   @Output() scanCompleted = new EventEmitter<{
     results: VisionExtractResult[];
@@ -198,7 +204,7 @@ export class VisionScannerComponent {
           documentType: this.documentType,
           mode: this.mode,
           bulkMerged: true,
-          targetColumns: this.targetColumns,
+          targetColumns: this.normalizedTargetColumns,
           masterVocabulary: this.masterVocabulary
         }).toPromise();
 
@@ -267,7 +273,7 @@ export class VisionScannerComponent {
         imageBase64: item.base64Data,
         documentType: this.documentType,
         mode: this.mode,
-        targetColumns: this.targetColumns,
+        targetColumns: this.normalizedTargetColumns,
         masterVocabulary: this.masterVocabulary
       }).toPromise();
 

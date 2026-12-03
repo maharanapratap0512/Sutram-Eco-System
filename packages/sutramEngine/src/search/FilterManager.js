@@ -353,7 +353,7 @@ class FilterManager {
   // 4. UNIFIED MULTI-TABLE OMNI-SEARCH (Spotlight Ctrl+K)
   // ─────────────────────────────────────────────────────────────────────────
 
-  async searchOmni({ query = '', userContext = null, limitPerTable = 15, offsetPerTable = 0, full = false } = {}) {
+  async searchOmni({ query = '', userContext = null, partitionResolver = null, limitPerTable = 15, offsetPerTable = 0, full = false } = {}) {
     const parsedAST = OmniQueryParser.parse(String(query || '').trim());
 
     if (parsedAST.isEmpty) {
@@ -391,8 +391,11 @@ class FilterManager {
           userCriteria: parsedAST,
           userContext
         });
+        const rawPartWhere = typeof partitionResolver === 'function' ? await partitionResolver(tableName) : null;
+        const cleanPartWhere = rawPartWhere ? this._sanitizeWhere(rawPartWhere, table) : {};
 
         const result = await table.search(enforcedSpec, {
+          where: cleanPartWhere,
           limit: limitPerTable,
           offset: offsetPerTable,
           full,
@@ -432,6 +435,7 @@ class FilterManager {
             userContext
           });
           const fallbackRes = await table.search(baseEnforced, {
+            where: cleanPartWhere,
             limit: limitPerTable,
             offset: offsetPerTable,
             full,

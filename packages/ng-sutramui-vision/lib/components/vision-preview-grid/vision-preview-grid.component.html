@@ -91,7 +91,7 @@
                   [class.total-val]="col.key === 'slip_total' && row[col.key]"
                   [class.discount-val]="col.key === 'discount_roundoff' && row[col.key]"
                   [ngModel]="row[col.key]" 
-                  (blur)="onCellEdited(row, col.key, $event.target.value)"
+                  (blur)="onCellEdited(row, col.key, $any($event.target)?.value ?? '')"
                   (ngModelChange)="row[col.key] = $event" />
               </td>
               <td class="col-action text-center">

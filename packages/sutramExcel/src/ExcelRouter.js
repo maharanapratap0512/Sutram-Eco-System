@@ -58,9 +58,35 @@ function buildExcelRouter(sutramExcel) {
         res.status(status).json({ success: false, error: msg, ...extra });
     }
 
+    const localPartitionResolver = typeof sutramExcel.options?.getPartitionWhere === 'function'
+        ? sutramExcel.options.getPartitionWhere
+        : (typeof sutramExcel.options?.partitionResolver === 'function' ? sutramExcel.options.partitionResolver : null);
+
+    async function resolvePartition(req, tableName, action = 'view') {
+        if (typeof sutramExcel.engine?.resolvePartitionWhere === 'function') {
+            return await sutramExcel.engine.resolvePartitionWhere(req, tableName, action, localPartitionResolver);
+        }
+        return null;
+    }
+
+    function mergePartitionWhere(baseWhere = {}, ownFilter = null, partitionWhere = null) {
+        if (typeof sutramExcel.engine?.mergeScopedWhere === 'function') {
+            return sutramExcel.engine.mergeScopedWhere(baseWhere, ownFilter, partitionWhere);
+        }
+        const merged = (baseWhere && typeof baseWhere === 'object') ? { ...baseWhere } : {};
+        if (partitionWhere && typeof partitionWhere === 'object') {
+            for (const [k, v] of Object.entries(partitionWhere)) {
+                if (v !== undefined) merged[k] = v;
+            }
+        }
+        return (ownFilter && sutramExcel.engine?.auth)
+            ? sutramExcel.engine.auth.applyOwnershipWhere(merged, ownFilter)
+            : merged;
+    }
+
     function getConfig(tableName, res) {
         let cfg = sutramExcel._configs[tableName];
-        if (!cfg && sutramExcel.engine) {
+        if (!cfg && sutramExcel.autoRegister && sutramExcel.engine) {
             try {
                 const tbl = sutramExcel.engine.table(tableName);
                 if (tbl) {
@@ -79,13 +105,46 @@ function buildExcelRouter(sutramExcel) {
         return cfg;
     }
 
-    function checkTableAccess(req, res, tableName, action = 'view') {
+    function checkTableAccess(req, res, tableName, action = 'view', opts = {}) {
         const engine = sutramExcel.engine;
+
+        // 1. Strict Whitelist Guard (blocks unregistered / internal supporting tables)
+        if (sutramExcel.strictWhitelist) {
+            const allowedInWhitelist = opts.allowRefLookup
+                ? sutramExcel.isReferenceTableAllowed(tableName)
+                : sutramExcel.isRegistered(tableName);
+            if (!allowedInWhitelist) {
+                res.status(403).json({
+                    success: false,
+                    error: `Access Denied: Table "${tableName}" is not enabled in Excel Studio.`
+                });
+                return { allowed: false };
+            }
+        }
+
+        // 2. Table-Level Policy Flags (apply uniformly to all users, including admins)
+        const cfg = sutramExcel._configs[tableName];
+        if (cfg) {
+            if (action === 'edit' && (cfg.readOnly || cfg.canEdit === false)) {
+                res.status(403).json({ success: false, error: `Access Denied: Table "${tableName}" is read-only.` });
+                return { allowed: false };
+            }
+            if (action === 'import' && (cfg.readOnly || cfg.canImport === false)) {
+                res.status(403).json({ success: false, error: `Access Denied: Importing into "${tableName}" is disabled.` });
+                return { allowed: false };
+            }
+            if (action === 'delete' && (cfg.readOnly || cfg.canDelete === false)) {
+                res.status(403).json({ success: false, error: `Access Denied: Deleting from "${tableName}" is disabled.` });
+                return { allowed: false };
+            }
+        }
+
+        // 3. User RBAC Rights via engine.auth
         const user = req.projectUser;
         if (!user || !engine?.auth) return { allowed: true, ownFilter: null };
         const rights = req.projectRights || [];
         const eff = engine.auth.getEffectiveRights(user, tableName, rights);
-        const permMap = { view: eff.can_view, edit: eff.can_edit, delete: eff.can_delete };
+        const permMap = { view: eff.can_view, edit: eff.can_edit, import: eff.can_edit, delete: eff.can_delete };
         if (!permMap[action]) {
             res.status(403).json({
                 success: false,
@@ -110,6 +169,10 @@ function buildExcelRouter(sutramExcel) {
                 .map(([name, cfg]) => ({
                     table:        name,
                     display_name: cfg.display_name ?? name,
+                    readOnly:     Boolean(cfg.readOnly),
+                    canEdit:      cfg.canEdit !== false,
+                    canImport:    cfg.canImport !== false,
+                    canDelete:    cfg.canDelete !== false,
                 }));
             ok(res, tables);
         } catch (e) { fail(res, e, 500); }
@@ -276,9 +339,10 @@ function buildExcelRouter(sutramExcel) {
     router.get('/ref-data/:table', async (req, res) => {
         try {
             const tblName = req.params.table;
-            const acc = checkTableAccess(req, res, tblName, 'view');
+            const acc = checkTableAccess(req, res, tblName, 'view', { allowRefLookup: true });
             if (!acc.allowed) return;
-            const where = acc.ownFilter ? sutramExcel.engine.auth.applyOwnershipWhere({}, acc.ownFilter) : {};
+            const partWhere = await resolvePartition(req, tblName, 'view');
+            const where = mergePartitionWhere({}, acc.ownFilter, partWhere);
             const rawRows = await sutramExcel.engine.getAll(tblName, where, { full: false });
             const rows = sutramExcel.engine.auth
                 ? sutramExcel.engine.auth.maskRows(tblName, rawRows, req.unmaskedCols || new Set())
@@ -396,7 +460,8 @@ function buildExcelRouter(sutramExcel) {
             }
 
             const orderBy = validSortCol ? `${validSortCol} ${order}` : null;
-            const scopedWhere = acc.ownFilter ? sutramExcel.engine.auth.applyOwnershipWhere(filterObj, acc.ownFilter) : filterObj;
+            const partWhere = await resolvePartition(req, tblName, 'view');
+            const scopedWhere = mergePartitionWhere(filterObj, acc.ownFilter, partWhere);
 
             // Pure delegation through sutramEngine.filters -> sutramCore
             const result = await sutramExcel.engine.search(tblName, search, {
@@ -462,7 +527,8 @@ function buildExcelRouter(sutramExcel) {
                 return fail(res, 'Filtering on password or protected columns is not permitted for security reasons.', 403);
             }
 
-            const scopedWhere = acc.ownFilter ? sutramExcel.engine.auth.applyOwnershipWhere({}, acc.ownFilter) : {};
+            const partWhere = await resolvePartition(req, tblName, 'view');
+            const scopedWhere = mergePartitionWhere({}, acc.ownFilter, partWhere);
             const result = await Promise.resolve(sutramExcel.engine.distinct(tblName, validCol, {
                 where: scopedWhere,
                 userContext: req.projectUser || null
@@ -485,9 +551,13 @@ function buildExcelRouter(sutramExcel) {
             const user = req.projectUser;
             const rights = req.projectRights || [];
 
-            const allowedRefs = (user && sutramExcel.engine?.auth)
-                ? allRefs.filter(r => sutramExcel.engine.auth.getEffectiveRights(user, r.table, rights).can_view)
+            const whitelistFiltered = sutramExcel.strictWhitelist
+                ? allRefs.filter(r => sutramExcel.isRegistered(r.table))
                 : allRefs;
+
+            const allowedRefs = (user && sutramExcel.engine?.auth)
+                ? whitelistFiltered.filter(r => sutramExcel.engine.auth.getEffectiveRights(user, r.table, rights).can_view)
+                : whitelistFiltered;
 
             ok(res, allowedRefs);
         } catch (e) {
@@ -500,7 +570,7 @@ function buildExcelRouter(sutramExcel) {
     // Body: { rows: [...] }
     // Returns: { rows, correctionList }
     router.post('/verify/:table', async (req, res) => {
-        const acc = checkTableAccess(req, res, req.params.table, 'edit');
+        const acc = checkTableAccess(req, res, req.params.table, 'import');
         if (!acc.allowed) return;
         const cfg = getConfig(req.params.table, res);
         if (!cfg) return;
@@ -516,7 +586,7 @@ function buildExcelRouter(sutramExcel) {
     // Body: { row: {...} }
     // Returns: { status, data, newData? }
     router.post('/import/:table', async (req, res) => {
-        const acc = checkTableAccess(req, res, req.params.table, 'edit');
+        const acc = checkTableAccess(req, res, req.params.table, 'import');
         if (!acc.allowed) return;
         const cfg = getConfig(req.params.table, res);
         if (!cfg) return;
@@ -525,13 +595,13 @@ function buildExcelRouter(sutramExcel) {
             const { row = {} } = req.body;
             const result = await importer.importRow(row, cfg, req);
             if (result.status === 'rejected') {
-                return fail(res, result.error || 'Import rejected', 400, { result });
+                return fail(res, result.error || 'Import rejected', result.statusCode || 400, { result });
             }
             if (result.newData && sutramExcel.engine?.auth) {
                 result.newData = sutramExcel.engine.auth.maskRow(req.params.table, result.newData, req.unmaskedCols || new Set());
             }
             ok(res, result);
-        } catch (e) { fail(res, e); }
+        } catch (e) { fail(res, e, e?.statusCode || 400); }
     });
 
     // ── POST /update/:table ───────────────────────────────────
@@ -551,7 +621,7 @@ function buildExcelRouter(sutramExcel) {
                 result.newData = sutramExcel.engine.auth.maskRow(req.params.table, result.newData, req.unmaskedCols || new Set());
             }
             ok(res, result);
-        } catch (e) { fail(res, e); }
+        } catch (e) { fail(res, e, e?.statusCode || 400); }
     });
 
     // ── POST /delete/:table ───────────────────────────────────
@@ -581,16 +651,24 @@ function buildExcelRouter(sutramExcel) {
             }
 
             let deletedCount = 0;
+            const partWhere = await resolvePartition(req, tblName, 'delete');
+            const cfg = sutramExcel._configs?.[tblName] || null;
             if (sutramExcel.engine) {
                 for (const targetId of targetIds) {
-                    if (acc.ownFilter) {
+                    if (acc.ownFilter || partWhere) {
                         const existingRow = await sutramExcel.engine.getById(tblName, targetId);
-                        if (!existingRow || Number(existingRow[acc.ownFilter.column]) !== acc.ownFilter.value) {
+                        if (partWhere && (!existingRow || (typeof sutramExcel.engine.matchesPartition === 'function' && !sutramExcel.engine.matchesPartition(existingRow, partWhere)))) {
+                            return fail(res, 'Access Denied: Record belongs to a different partition.', 403);
+                        }
+                        if (acc.ownFilter && (!existingRow || Number(existingRow[acc.ownFilter.column]) !== acc.ownFilter.value)) {
                             return fail(res, 'Access Denied: You can only delete your own records.', 403);
                         }
                     }
-                    const c = await sutramExcel.engine.deleteById(tblName, targetId);
-                    deletedCount += (c || 0);
+                    const delRes = await sutramExcel.engine.deleteById(tblName, targetId, { req, tableConfig: cfg });
+                    if (delRes && typeof delRes === 'object' && delRes.status === 'rejected') {
+                        return fail(res, delRes.error || 'Delete rejected', delRes.statusCode || 400, { result: delRes });
+                    }
+                    deletedCount += (typeof delRes === 'number' ? delRes : (delRes?.deleted ?? 1));
                 }
             }
             ok(res, { status: 'deleted', count: deletedCount, ids: targetIds });

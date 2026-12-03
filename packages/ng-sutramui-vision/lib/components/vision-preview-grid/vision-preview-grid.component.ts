@@ -19,6 +19,7 @@ export class VisionPreviewGridComponent implements OnInit {
   @Input() tableName: string = 'default';
 
   @Output() createNewSheet = new EventEmitter<{ title: string; rows: any[]; columns: any[] }>();
+  @Output() insertRows = new EventEmitter<any[]>();
   @Output() closePreview = new EventEmitter<void>();
 
   columns: VisionColumn[] = [];
@@ -152,5 +153,6 @@ export class VisionPreviewGridComponent implements OnInit {
       rows: transformedRows,
       columns: mappedCols
     });
+    this.insertRows.emit(transformedRows);
   }
 }

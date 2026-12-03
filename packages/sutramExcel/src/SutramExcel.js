@@ -32,10 +32,17 @@ const buildExcelRouter = require('./ExcelRouter');
 
 class SutramExcel {
 
-    constructor(engine) {
+    constructor(engine, options = {}) {
         if (!engine) throw new Error('[sutramexcel] SutramExcel requires engine instance');
 
+        const opts = (options && typeof options === 'object') ? options : {};
+        const isStrict = opts.strictWhitelist === true || opts.autoRegister === false;
+
         this.engine = engine;
+        this.options = opts;
+        this.strictWhitelist = isStrict;
+        this.autoRegister = !isStrict;
+        this.allowUnregisteredRefTables = opts.allowUnregisteredRefTables !== false;
         this._configs = {};   // { tableName: derivedConfig }
         this._customConfigs = {};
         this._syncedSchemaVersion = -1;
@@ -44,10 +51,10 @@ class SutramExcel {
 
         // init managers — strictly via sutramEngine (zero direct DB access)
         this._dictionary = new DictionaryManager(engine);
-        this._importer = new ExcelImporter(engine, this._dictionary);
+        this._importer = new ExcelImporter(engine, this._dictionary, this.options);
         this._initPromise = null;
 
-        console.log('[sutramexcel] Ready');
+        console.log(`[sutramexcel] Ready (mode: ${this.strictWhitelist ? 'strict-whitelist' : 'auto-register'})`);
     }
 
     async init() {
@@ -98,6 +105,9 @@ class SutramExcel {
         }
 
         this._customConfigs[tableInstance.tableName] = config;
+        if (config?.handlers && typeof config.handlers === 'object' && typeof this.engine.setTableHandlers === 'function') {
+            this.engine.setTableHandlers(tableInstance.tableName, config.handlers);
+        }
         const derived = this._deriver.derive(tableInstance, config);
         this._configs[tableInstance.tableName] = derived;
 
@@ -109,9 +119,44 @@ class SutramExcel {
         if (tableName && this._configs[tableName]) {
             delete this._configs[tableName];
             delete this._customConfigs[tableName];
+            if (typeof this.engine?.setTableHandlers === 'function') {
+                this.engine.setTableHandlers(tableName, null);
+            }
             console.log(`[sutramexcel] ✓ Unregistered: ${tableName}`);
         }
         return this;
+    }
+
+    getHandlers(tableName) {
+        return typeof this.engine?.getTableHandlers === 'function'
+            ? this.engine.getTableHandlers(tableName)
+            : null;
+    }
+
+    isRegistered(tableName) {
+        return Boolean(tableName && this._configs[tableName]);
+    }
+
+    isReferenceTableAllowed(tableName) {
+        if (!tableName) return false;
+        if (this.autoRegister || this._configs[tableName]) return true;
+        if (!this.allowUnregisteredRefTables) return false;
+        return Object.values(this._configs).some(cfg =>
+            (cfg?.headers || []).some(h => h.ref_table === tableName)
+        );
+    }
+
+    async _refreshRegisteredConfig(tableName) {
+        const tbl = this.engine.table(tableName);
+        if (!tbl) return;
+        const custom = { ...(this._customConfigs[tableName] || {}) };
+        if (!custom.display_name && this.engine.ui?.getTableSchema) {
+            try {
+                const ui = await this.engine.ui.getTableSchema(tableName);
+                if (ui?.display_name) custom.display_name = ui.display_name;
+            } catch {}
+        }
+        this._configs[tableName] = this._deriver.derive(tbl, custom);
     }
 
     async syncWithEngine(force = false) {
@@ -130,19 +175,13 @@ class SutramExcel {
             }
         }
 
-        for (const tableName of activeNames) {
+        const targets = this.strictWhitelist
+            ? Object.keys(this._configs).filter(t => activeNames.has(t))
+            : Array.from(activeNames);
+
+        for (const tableName of targets) {
             try {
-                const tbl = this.engine.table(tableName);
-                if (!tbl) continue;
-                const custom = { ...(this._customConfigs[tableName] || {}) };
-                if (!custom.display_name && this.engine.ui?.getTableSchema) {
-                    try {
-                        const ui = await this.engine.ui.getTableSchema(tableName);
-                        if (ui?.display_name) custom.display_name = ui.display_name;
-                    } catch {}
-                }
-                const derived = this._deriver.derive(tbl, custom);
-                this._configs[tableName] = derived;
+                await this._refreshRegisteredConfig(tableName);
             } catch {}
         }
 

@@ -29,6 +29,21 @@ export interface SutramHeaderConfig {
   field_type?: string;
   options?: Array<any>;    // Static list options for dropdown (e.g. ['admin', 'author'])
   enum_values?: string[];  // ENUM constraint values
+  key?: string;
+  short_name?: string;
+  group?: string;
+  readonly?: boolean;
+  is_fk_main?: boolean;
+  is_fk_subcol?: boolean;
+  is_fk_raw?: boolean;
+  is_temp?: boolean;
+  is_virtual?: boolean;
+  is_pk?: boolean;
+  pk?: boolean;
+  ref_columns?: any[];
+  visible?: boolean;
+  display_order?: number;
+  formula?: string;
 }
 
 /**
@@ -41,6 +56,10 @@ export interface SutramTableConfig {
   duplicateOn?: string[];
   fullDuplicateOn?: string[];
   canUpdate?: boolean;
+  readOnly?: boolean;
+  canEdit?: boolean;
+  canImport?: boolean;
+  canDelete?: boolean;
   autoIncrement?: string[];
   jsonColumns?: string[];
   booleanColumns?: string[];

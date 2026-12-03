@@ -83,9 +83,9 @@
                 type="button"
                 class="cmd-btn-sync-top"
                 [class.has-pending]="state.pendingChangesCount() > 0"
-                [disabled]="state.pendingChangesCount() === 0 || state.hasErrors()"
+                [disabled]="state.pendingChangesCount() === 0 || state.hasErrors() || isSheetReadOnly || !currentSheetCanImport"
                 (click)="startImport()"
-                title="Sync changes to Database (Ctrl+S)">
+                [title]="(isSheetReadOnly || !currentSheetCanImport) ? 'Read-only table: Syncing to DB is disabled' : 'Sync changes to Database (Ctrl+S)'">
           <i class="pi pi-cloud-upload"></i>
           <span>Sync DB</span>
           <span *ngIf="state.pendingChangesCount() > 0" class="sync-badge-count">{{ state.pendingChangesCount() }}</span>
@@ -183,9 +183,9 @@
         <!-- User Pill Indicator in Header: Main menu with ONLY username -->
         <div class="user-role-badge-pill"
              (click)="userMenuPanel.toggle($event)"
-             [title]="'Active User: ' + (currentUser.display_name || currentUser.username) + ' (' + (isAdmin ? 'Admin' : 'Author') + ')\nClick for user actions'">
+             [title]="'Active User: ' + (currentUser?.display_name || currentUser?.username) + ' (' + (isAdmin ? 'Admin' : 'Author') + ')\nClick for user actions'">
           <i class="pi" [ngClass]="isAdmin ? 'pi-shield' : 'pi-user'" [style.color]="isAdmin ? '#a855f7' : '#10b981'"></i>
-          <span class="user-name-txt">{{ currentUser.username }}</span>
+          <span class="user-name-txt">{{ currentUser?.username }}</span>
           <i class="pi pi-chevron-down ms-1" style="font-size: 9px; opacity: 0.7;"></i>
         </div>
 
@@ -193,9 +193,9 @@
         <p-overlayPanel #userMenuPanel [dismissable]="true" styleClass="sutram-user-menu-popover">
           <div class="user-profile-menu-body">
             <div class="profile-header-meta">
-              <span class="profile-name">{{ currentUser.display_name || currentUser.username }}</span>
+              <span class="profile-name">{{ currentUser?.display_name || currentUser?.username }}</span>
               <div class="profile-handle-row">
-                <span class="profile-handle font-mono">&#64;{{ currentUser.username }}</span>
+                <span class="profile-handle font-mono">&#64;{{ currentUser?.username }}</span>
                 <span class="badge" [class.badge-admin]="isAdmin" [class.badge-author]="isAuthor">
                   {{ isAdmin ? '👑 Admin' : '👤 Author' }}
                 </span>
@@ -1125,6 +1125,7 @@
                  [headers]="visibleHeaders"
                  [rows]="state.rows()"
                  [filterOnlyErrors]="state.filterOnlyErrors()"
+                 [isReadOnly]="isSheetReadOnly"
                  [enableDelete]="enableDelete && currentSheetCanDelete"
                  [isBold]="isBoldActive"
                  [textAlign]="textAlign"

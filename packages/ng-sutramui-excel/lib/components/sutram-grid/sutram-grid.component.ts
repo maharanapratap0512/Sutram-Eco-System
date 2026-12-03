@@ -71,6 +71,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
   @Input() headers: SutramHeaderConfig[] = [];
   @Input() rows: SutramRow[] = [];
   @Input() filterOnlyErrors: boolean = false;
+  @Input() isReadOnly: boolean = false;
   @Input() enableDelete: boolean = true;
   @Input() isBold: boolean = false;
   @Input() textAlign: 'left' | 'center' | 'right' = 'left';
@@ -598,6 +599,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
       event.stopPropagation();
       event.preventDefault();
     }
+    if (this.isReadOnly) return;
     const cell = row?.cells ? row.cells[colKey] : null;
     if (!cell) return;
     const currentBool = this.isCellTrue(cell.value);
@@ -650,6 +652,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
     initialChar?: string
   ): void {
     this.closeContextMenu();
+    if (this.isReadOnly) return;
     if (this.editingCell && (this.editingCell.rowIdx !== rowIdx || this.editingCell.colKey !== colKey)) {
       this.commitCellEdit();
     }
@@ -1230,6 +1233,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
       event.preventDefault();
       if (row) this.startCellEdit(rowIdx, colKey, row);
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
+      if (this.isReadOnly) return;
       event.preventDefault();
       this.state.updateCellValue(rowIdx, colKey, '');
       this.cellChanged.emit({ rowIdx, colKey, value: '' });
@@ -1240,6 +1244,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
         navigator.clipboard.writeText(String(val));
       }
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
+      if (this.isReadOnly) return;
       navigator.clipboard.readText().then(text => {
         if (text !== undefined && text !== null) {
           const val = text.trim();
@@ -1257,6 +1262,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
   }
 
   public async pasteRowData(rowIdx: number): Promise<void> {
+    if (this.isReadOnly) return;
     const matrix = await this.clipboard.readClipboardMatrix();
     if (!matrix || matrix.length === 0) return;
     const targetRow = this.visibleRows[rowIdx];
@@ -1274,6 +1280,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
   }
 
   public clearSelectedRow(rowIdx: number): void {
+    if (this.isReadOnly) return;
     const targetRow = this.visibleRows[rowIdx];
     if (!targetRow) return;
 
@@ -1391,6 +1398,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
   public cutActiveCell(): void {
     const { rowIdx, colKey, row } = this.contextMenuState;
     this.closeContextMenu();
+    if (this.isReadOnly) return;
     if (row && colKey && rowIdx >= 0) {
       const val = row.cells[colKey]?.value ?? '';
       navigator.clipboard.writeText(String(val));
@@ -1403,6 +1411,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
   public pasteToActiveCell(): void {
     const { rowIdx, colKey } = this.contextMenuState;
     this.closeContextMenu();
+    if (this.isReadOnly) return;
     if (colKey && rowIdx >= 0) {
       navigator.clipboard.readText().then(text => {
         if (text !== undefined && text !== null) {
@@ -1471,7 +1480,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
     const row = this.contextMenuState.row || (this.contextMenuState.rowIdx >= 0 ? this.rows[this.contextMenuState.rowIdx] : null);
     const rowIdx = this.contextMenuState.rowIdx;
     this.closeContextMenu();
-    if (!row) return;
+    if (this.isReadOnly || !row) return;
 
     const currentlyHl = this.isRowHighlighted(row);
     const newHl = currentlyHl ? 0 : 1;
@@ -1901,6 +1910,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
 
   public cutSelectedColumn(): void {
     this.copySelectedColumn();
+    if (this.isReadOnly) return;
     const colKey = this.contextMenuState.colKey || this.selectedColumnKey;
     if (!colKey) return;
     const colDef = this.headers.find(h => h.name === colKey || (h as any).key === colKey);
@@ -1913,7 +1923,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
   public async pasteToSelectedColumn(): Promise<void> {
     const colKey = this.contextMenuState.colKey || this.selectedColumnKey;
     this.closeContextMenu();
-    if (!colKey) return;
+    if (this.isReadOnly || !colKey) return;
     const colDef = this.headers.find(h => h.name === colKey || (h as any).key === colKey);
     if (colDef && ((colDef as any).readonly || (colDef as any).is_fk_subcol)) return;
 
@@ -2101,7 +2111,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
       const tbody = tableEl.querySelector('.p-datatable-tbody');
       if (tbody) {
         const bodyRows = tbody.querySelectorAll('tr');
-        bodyRows.forEach(tr => {
+        bodyRows.forEach((tr: Element) => {
           const tds = Array.from(tr.children) as HTMLElement[];
           tds.forEach((td, idx) => {
             const pos = colStickyLeftMap.get(idx);

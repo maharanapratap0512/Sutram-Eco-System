@@ -248,6 +248,7 @@ function buildRouter(engine, options = {}) {
     const onSchemaChange = typeof options.onSchemaChange === 'function' ? options.onSchemaChange : null;
     const getExcelConfigs = typeof options.getExcelConfigs === 'function' ? options.getExcelConfigs : (() => null);
     const getProjectSlug = typeof options.getProjectSlug === 'function' ? options.getProjectSlug : (() => null);
+    const localPartitionResolver = typeof options.getPartitionWhere === 'function' ? options.getPartitionWhere : null;
     const authorizeProjectAccess = typeof options.authorizeProjectAccess === 'function' ? options.authorizeProjectAccess : null;
     const issueProjectToken = typeof options.issueProjectToken === 'function'
         ? options.issueProjectToken
@@ -341,6 +342,23 @@ function buildRouter(engine, options = {}) {
         return copy;
     }
 
+    async function resolvePartition(req, tableName, action = 'view') {
+        if (typeof engine.resolvePartitionWhere === 'function') {
+            return await engine.resolvePartitionWhere(req, tableName, action, localPartitionResolver);
+        }
+        return null;
+    }
+
+    function applyPartitionToPayload(payload, partitionWhere) {
+        if (!payload || typeof payload !== 'object' || !partitionWhere) return payload;
+        for (const [k, v] of Object.entries(partitionWhere)) {
+            if (v !== undefined && !Array.isArray(v)) {
+                payload[k] = v;
+            }
+        }
+        return payload;
+    }
+
     async function notifySchemaChange(req) {
         if (onSchemaChange) {
             try { await onSchemaChange(engine, req); } catch {}
@@ -411,6 +429,7 @@ function buildRouter(engine, options = {}) {
             const result = await engine.searchOmni({
                 query: String(query || '').trim(),
                 userContext: req.projectUser || null,
+                partitionResolver: (tblName) => resolvePartition(req, tblName, 'view'),
                 limitPerTable: parseInt(limitPerTable || limit, 10) || 15,
                 offsetPerTable: parseInt(offsetPerTable, 10) || 0,
                 full: Boolean(full)
@@ -1192,7 +1211,8 @@ function buildRouter(engine, options = {}) {
             if (!acc.allowed) return fail(res, `Access Denied: cannot view "${req.params.table}"`, 403);
 
             const { where, limit, offset, orderBy, full, search } = parseQuery(req.query, tbl);
-            const scopedWhere = acc.ownFilter ? engine.auth.applyOwnershipWhere(where, acc.ownFilter) : where;
+            const partWhere = await resolvePartition(req, req.params.table, 'view');
+            const scopedWhere = engine.mergeScopedWhere(where, acc.ownFilter, partWhere);
 
             const searchRes = await engine.search(req.params.table, search, {
                 where: scopedWhere,
@@ -1224,6 +1244,10 @@ function buildRouter(engine, options = {}) {
 
             const row = await tbl.getById(Number(req.params.id));
             if (!row) return fail(res, `Record ${req.params.id} not found`, 404);
+            const partWhere = await resolvePartition(req, req.params.table, 'view');
+            if (partWhere && !engine.matchesPartition(row, partWhere)) {
+                return fail(res, `Access Denied: record belongs to a different partition`, 403);
+            }
             if (acc.ownFilter && Number(row[acc.ownFilter.column]) !== acc.ownFilter.value) {
                 return fail(res, `Access Denied: you can only access your own records`, 403);
             }
@@ -1249,8 +1273,14 @@ function buildRouter(engine, options = {}) {
             if (req.projectUser && engine.auth) {
                 payload = engine.auth.injectOwnerForWrite(req.params.table, payload, req.projectUser);
             }
-            const row = await engine.insert(req.params.table, payload);
-            const safeRow = engine.auth ? engine.auth.maskRow(req.params.table, row, req.unmaskedCols || new Set()) : row;
+            const partWhere = await resolvePartition(req, req.params.table, 'edit');
+            payload = applyPartitionToPayload(payload, partWhere);
+            const row = await engine.insert(req.params.table, payload, { req });
+            if (row && typeof row === 'object' && row.status === 'rejected') {
+                return fail(res, row.error || 'Insert rejected', row.statusCode || 400, { result: row });
+            }
+            const inserted = (row && typeof row === 'object' && row.newData !== undefined) ? row.newData : row;
+            const safeRow = engine.auth ? engine.auth.maskRow(req.params.table, inserted, req.unmaskedCols || new Set()) : inserted;
             ok(res, safeRow);
         } catch (e) {
             fail(res, e);
@@ -1267,7 +1297,8 @@ function buildRouter(engine, options = {}) {
             if (!acc.allowed) return fail(res, `Access Denied: cannot query "${req.params.table}"`, 403);
 
             const { where = {}, search = '', limit = null, page = 1, orderBy = null, full = true } = req.body ?? {};
-            const scopedWhere = acc.ownFilter ? engine.auth.applyOwnershipWhere(where, acc.ownFilter) : where;
+            const partWhere = await resolvePartition(req, req.params.table, 'view');
+            const scopedWhere = engine.mergeScopedWhere(where, acc.ownFilter, partWhere);
             const offset = limit ? (page - 1) * limit : null;
 
             const searchRes = await engine.search(req.params.table, search, {
@@ -1299,17 +1330,26 @@ function buildRouter(engine, options = {}) {
             if (!acc.allowed) return fail(res, `Access Denied: cannot edit "${req.params.table}"`, 403);
 
             const targetId = Number(req.params.id);
-            if (acc.ownFilter) {
+            const partWhere = await resolvePartition(req, req.params.table, 'edit');
+            if (acc.ownFilter || partWhere) {
                 const existing = await engine.getById(req.params.table, targetId);
                 if (!existing) return fail(res, `Record ${targetId} not found`, 404);
-                if (Number(existing[acc.ownFilter.column]) !== acc.ownFilter.value) {
+                if (partWhere && !engine.matchesPartition(existing, partWhere)) {
+                    return fail(res, `Access Denied: record belongs to a different partition`, 403);
+                }
+                if (acc.ownFilter && Number(existing[acc.ownFilter.column]) !== acc.ownFilter.value) {
                     return fail(res, `Access Denied: you can only modify your own records`, 403);
                 }
             }
 
-            const payload = stripProtectedPlaceholders(req.params.table, req.body, req.projectUser);
-            const row = await engine.updateById(req.params.table, payload, targetId);
-            const safeRow = engine.auth ? engine.auth.maskRow(req.params.table, row, req.unmaskedCols || new Set()) : row;
+            let payload = stripProtectedPlaceholders(req.params.table, req.body, req.projectUser);
+            payload = applyPartitionToPayload(payload, partWhere);
+            const row = await engine.updateById(req.params.table, payload, targetId, { req });
+            if (row && typeof row === 'object' && row.status === 'rejected') {
+                return fail(res, row.error || 'Update rejected', row.statusCode || 400, { result: row });
+            }
+            const updated = (row && typeof row === 'object' && row.newData !== undefined) ? row.newData : row;
+            const safeRow = engine.auth ? engine.auth.maskRow(req.params.table, updated, req.unmaskedCols || new Set()) : updated;
             ok(res, safeRow);
         } catch (e) {
             fail(res, e);
@@ -1326,15 +1366,23 @@ function buildRouter(engine, options = {}) {
             if (!acc.allowed) return fail(res, `Access Denied: cannot delete from "${req.params.table}"`, 403);
 
             const targetId = Number(req.params.id);
-            if (acc.ownFilter) {
+            const partWhere = await resolvePartition(req, req.params.table, 'delete');
+            if (acc.ownFilter || partWhere) {
                 const existing = await engine.getById(req.params.table, targetId);
                 if (!existing) return fail(res, `Record ${targetId} not found`, 404);
-                if (Number(existing[acc.ownFilter.column]) !== acc.ownFilter.value) {
+                if (partWhere && !engine.matchesPartition(existing, partWhere)) {
+                    return fail(res, `Access Denied: record belongs to a different partition`, 403);
+                }
+                if (acc.ownFilter && Number(existing[acc.ownFilter.column]) !== acc.ownFilter.value) {
                     return fail(res, `Access Denied: you can only delete your own records`, 403);
                 }
             }
 
-            const changes = await engine.deleteById(req.params.table, targetId);
+            const delRes = await engine.deleteById(req.params.table, targetId, { req });
+            if (delRes && typeof delRes === 'object' && delRes.status === 'rejected') {
+                return fail(res, delRes.error || 'Delete rejected', delRes.statusCode || 400, { result: delRes });
+            }
+            const changes = (typeof delRes === 'number') ? delRes : (delRes?.deleted ?? 1);
             ok(res, { deleted: changes });
         } catch (e) {
             fail(res, e);

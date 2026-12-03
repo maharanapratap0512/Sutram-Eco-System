@@ -67,6 +67,9 @@ class Engine {
 
         // Optional explicit mode override ('managed' | 'direct')
         mode = null,
+
+        // Optional request-scoped partition resolver: (req, tableName, action) => whereObj | null
+        partitionResolver = null,
     } = {}) {
 
         const givenCore = core || sutram;
@@ -117,6 +120,8 @@ class Engine {
         this._tableCache = {};
         this._schemaVersion = 0;
         this._defaultRouter = null;
+        this._partitionResolver = typeof partitionResolver === 'function' ? partitionResolver : null;
+        this._tableHandlers = {};
 
         // ── sub-managers (all operate uniformly through Engine / Core) ─
         this.trigger = new TriggerManager(this);
@@ -241,7 +246,39 @@ class Engine {
     // TRIGGER-AWARE CRUD (Uniform Async Footprint + Rule 13 Tx)
     // ─────────────────────────────────────────────────────────
 
-    async insert(tableName, data, full = true) {
+    setTableHandlers(tableName, handlers = null) {
+        if (!tableName) return this;
+        if (handlers && typeof handlers === 'object') {
+            this._tableHandlers[tableName] = { ...(this._tableHandlers[tableName] || {}), ...handlers };
+        } else {
+            delete this._tableHandlers[tableName];
+        }
+        return this;
+    }
+
+    getTableHandlers(tableName) {
+        return (tableName && this._tableHandlers[tableName]) ? this._tableHandlers[tableName] : null;
+    }
+
+    async insert(tableName, data, fullOrOpts = true) {
+        const opts = (fullOrOpts && typeof fullOrOpts === 'object')
+            ? fullOrOpts
+            : { full: fullOrOpts !== false };
+        const full = opts.full !== false;
+
+        const customInsert = !opts.skipHandlers ? this._tableHandlers[tableName]?.insert : null;
+        if (typeof customInsert === 'function') {
+            return await customInsert({
+                row: data,
+                tableName,
+                req: opts.req || null,
+                engine: this,
+                tableConfig: opts.tableConfig || null,
+                defaultInsert: (nextData = data, nextOpts = {}) =>
+                    this.insert(tableName, nextData, { ...opts, ...nextOpts, skipHandlers: true })
+            });
+        }
+
         const tbl = this.table(tableName);
         const pk = tbl.pkName || '_id';
         const needTx = !this.core.inTransaction;
@@ -259,11 +296,32 @@ class Engine {
         return full ? await tbl.getById(id) : id;
     }
 
-    async update(tableName, data, where, full = true) {
+    async update(tableName, data, where, fullOrOpts = true) {
+        const opts = (fullOrOpts && typeof fullOrOpts === 'object')
+            ? fullOrOpts
+            : { full: fullOrOpts !== false };
+        const full = opts.full !== false;
+
         const tbl = this.table(tableName);
         const pk = tbl.pkName || '_id';
-        const id = typeof where === 'object' ? (where[pk] ?? where._id ?? where.id ?? null) : null;
+        const id = (typeof where === 'object' && where !== null) ? (where[pk] ?? where._id ?? where.id ?? null) : null;
         const oldRow = id ? await tbl.getOne({ [pk]: id }, { full: false }) : null;
+
+        const customUpdate = !opts.skipHandlers ? this._tableHandlers[tableName]?.update : null;
+        if (typeof customUpdate === 'function') {
+            return await customUpdate({
+                id,
+                where,
+                row: data,
+                existingRow: oldRow,
+                tableName,
+                req: opts.req || null,
+                engine: this,
+                tableConfig: opts.tableConfig || null,
+                defaultUpdate: (nextData = data, nextWhere = where, nextOpts = {}) =>
+                    this.update(tableName, nextData, nextWhere, { ...opts, ...nextOpts, skipHandlers: true })
+            });
+        }
 
         const needTx = !this.core.inTransaction;
         let result;
@@ -282,15 +340,35 @@ class Engine {
         return full && (result ?? id) ? await tbl.getById(result ?? id) : (result ?? id);
     }
 
-    async updateById(tableName, data, id, full = true) {
+    async updateById(tableName, data, id, fullOrOpts = true) {
         const tbl = this.table(tableName);
         const pk = tbl.pkName || '_id';
-        return await this.update(tableName, data, { [pk]: id }, full);
+        return await this.update(tableName, data, { [pk]: id }, fullOrOpts);
     }
 
-    async delete(tableName, where) {
+    async delete(tableName, where, opts = {}) {
         const tbl = this.table(tableName);
+        const pk = tbl.pkName || '_id';
         const oldRows = await tbl.getAll(where, { full: false });
+
+        const customDelete = !opts?.skipHandlers ? this._tableHandlers[tableName]?.delete : null;
+        if (typeof customDelete === 'function') {
+            const firstId = (typeof where === 'object' && where !== null)
+                ? (where[pk] ?? where._id ?? where.id ?? oldRows[0]?.[pk] ?? null)
+                : null;
+            return await customDelete({
+                id: firstId,
+                where,
+                existingRows: oldRows,
+                existingRow: oldRows[0] || null,
+                tableName,
+                req: opts?.req || null,
+                engine: this,
+                tableConfig: opts?.tableConfig || null,
+                defaultDelete: (nextWhere = where, nextOpts = {}) =>
+                    this.delete(tableName, nextWhere, { ...(opts || {}), ...nextOpts, skipHandlers: true })
+            });
+        }
 
         // STRICT DML FOREIGN KEY INTEGRITY CHECK
         if (oldRows.length > 0 && this.schema && typeof this.schema.getReferencingConstraints === 'function') {
@@ -343,10 +421,10 @@ class Engine {
         }
     }
 
-    async deleteById(tableName, id) {
+    async deleteById(tableName, id, opts = {}) {
         const tbl = this.table(tableName);
         const pk = tbl.pkName || '_id';
-        return await this.delete(tableName, { [pk]: id });
+        return await this.delete(tableName, { [pk]: id }, opts);
     }
 
     // ─────────────────────────────────────────────────────────
@@ -395,6 +473,64 @@ class Engine {
      */
     async searchOmni(opts = {}) {
         return await this.filters.searchOmni(opts);
+    }
+
+    setPartitionResolver(fn) {
+        this._partitionResolver = typeof fn === 'function' ? fn : null;
+        return this;
+    }
+
+    async resolvePartitionWhere(req, tableName, action = 'view', localResolver = null) {
+        let raw = null;
+        if (typeof localResolver === 'function') {
+            raw = await localResolver(req, tableName, action);
+        } else if (req?.sutramPartitionWhere !== undefined) {
+            raw = typeof req.sutramPartitionWhere === 'function'
+                ? await req.sutramPartitionWhere(tableName, req, action)
+                : req.sutramPartitionWhere;
+        } else if (typeof this._partitionResolver === 'function') {
+            raw = await this._partitionResolver(req, tableName, action);
+        }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const tblCols = this._schema?.[tableName]?.columns || null;
+        const clean = {};
+        for (const [k, v] of Object.entries(raw)) {
+            if (v === undefined) continue;
+            if (tblCols && !tblCols[k]) continue;
+            clean[k] = v;
+        }
+        return Object.keys(clean).length > 0 ? clean : null;
+    }
+
+    mergeScopedWhere(baseWhere = {}, ownFilter = null, partitionWhere = null) {
+        const merged = (baseWhere && typeof baseWhere === 'object' && !Array.isArray(baseWhere))
+            ? { ...baseWhere }
+            : {};
+        if (partitionWhere && typeof partitionWhere === 'object') {
+            for (const [k, v] of Object.entries(partitionWhere)) {
+                if (v !== undefined) merged[k] = v;
+            }
+        }
+        return (ownFilter && this.auth)
+            ? this.auth.applyOwnershipWhere(merged, ownFilter)
+            : merged;
+    }
+
+    matchesPartition(row, partitionWhere) {
+        if (!partitionWhere || typeof partitionWhere !== 'object') return true;
+        if (!row || typeof row !== 'object') return false;
+        for (const [k, expected] of Object.entries(partitionWhere)) {
+            if (expected === undefined) continue;
+            const actual = row[k];
+            if (Array.isArray(expected)) {
+                if (!expected.some(v => String(v) === String(actual))) return false;
+            } else if (expected === null) {
+                if (actual !== null && actual !== undefined) return false;
+            } else if (String(actual) !== String(expected)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     async distinct(tableName, column, { where = {}, userContext = null, limit = null, orderBy = null } = {}) {

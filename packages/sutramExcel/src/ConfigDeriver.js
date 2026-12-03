@@ -62,6 +62,11 @@ class ConfigDeriver {
             .map(h => h.col_name);
         const mergedDateCols = [...new Set([...(extend.dateColumns ?? []), ...autoDateCols])];
 
+        const readOnly  = Boolean(extend.readOnly);
+        const canEdit   = readOnly ? false : (extend.canEdit !== undefined ? Boolean(extend.canEdit) : true);
+        const canImport = readOnly ? false : (extend.canImport !== undefined ? Boolean(extend.canImport) : canEdit);
+        const canDelete = readOnly ? false : (extend.canDelete !== undefined ? Boolean(extend.canDelete) : canEdit);
+
         return {
             table:          tableName,
             display_name:   extend.display_name ?? tableName,
@@ -69,6 +74,10 @@ class ConfigDeriver {
             duplicateOn:    extend.duplicateOn    ?? [],
             fullDuplicateOn:extend.fullDuplicateOn ?? [],
             canUpdate:      extend.canUpdate       ?? false,
+            readOnly,
+            canEdit,
+            canImport,
+            canDelete,
             autoIncrement:  extend.autoIncrement   ?? [],
             jsonColumns:    extend.jsonColumns      ?? [],
             booleanColumns: extend.booleanColumns   ?? [],

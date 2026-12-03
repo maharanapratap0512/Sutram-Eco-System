@@ -5,7 +5,7 @@ export interface InSheetUiSutra {
   target_col: string;
   display_name?: string;
   formula: string;
-  is_temp: boolean;
+  is_temp?: boolean;
 }
 
 export interface InSheetDbTrigger {

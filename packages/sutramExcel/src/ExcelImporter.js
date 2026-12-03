@@ -13,9 +13,46 @@ const DateUtils  = require('./DateUtils');
 
 class ExcelImporter {
 
-    constructor(engine, dictionary) {
+    constructor(engine, dictionary, options = {}) {
         this.engine     = engine;
         this.dictionary = dictionary;
+        this.options    = options || {};
+        this._localPartitionResolver = typeof this.options.getPartitionWhere === 'function'
+            ? this.options.getPartitionWhere
+            : (typeof this.options.partitionResolver === 'function' ? this.options.partitionResolver : null);
+    }
+
+    async _resolvePartition(req, tableName, action = 'edit') {
+        if (typeof this.engine?.resolvePartitionWhere === 'function') {
+            return await this.engine.resolvePartitionWhere(req, tableName, action, this._localPartitionResolver);
+        }
+        return null;
+    }
+
+    _injectPartition(row, partWhere) {
+        if (!partWhere || !row || typeof row !== 'object') return row;
+        for (const [k, v] of Object.entries(partWhere)) {
+            if (v !== undefined && !Array.isArray(v)) {
+                row[k] = v;
+            }
+        }
+        return row;
+    }
+
+    async _checkExistingWriteScope(tableName, targetId, req, partWhere) {
+        const ownFilter = (req?.projectUser && this.engine?.auth)
+            ? this.engine.auth.getOwnershipFilter(req.projectUser, tableName, req.projectRights || [])
+            : null;
+        if (!ownFilter && !partWhere) return null;
+
+        const existingRow = await this.engine.getById(tableName, targetId);
+        if (partWhere && (!existingRow || (typeof this.engine?.matchesPartition === 'function' && !this.engine.matchesPartition(existingRow, partWhere)))) {
+            return { statusCode: 403, error: 'Access Denied: Record belongs to a different partition.' };
+        }
+        if (ownFilter && (!existingRow || Number(existingRow[ownFilter.column]) !== ownFilter.value)) {
+            return { statusCode: 403, error: 'Access Denied: You can only update your own records.' };
+        }
+        return null;
     }
 
     // ─────────────────────────────────────────────────────────
@@ -64,6 +101,11 @@ class ExcelImporter {
         // 4. apply autoSet — is_xl, dept_id etc.
         row = this._applyAutoSet(row, tableConfig, req);
 
+        // 4b. enforce request-scoped partition columns (overrides client tampering)
+        const tableName = tableConfig.table || tableConfig.tableName || tableConfig.table_name;
+        const partWhere = await this._resolvePartition(req, tableName, 'edit');
+        row = this._injectPartition(row, partWhere);
+
         // 5. validate required fields
         const missing = this._validateRequired(row, tableConfig);
         if (missing.length) {
@@ -94,7 +136,6 @@ class ExcelImporter {
 
         // 8. insert
         try {
-            const tableName = tableConfig.table || tableConfig.tableName || tableConfig.table_name;
             const tbl = this.engine.table ? this.engine.table(tableName) : null;
             const pk = tbl?.pkName || '_id';
             if (row[pk] === null || row[pk] === undefined || row[pk] === '') {
@@ -109,14 +150,25 @@ class ExcelImporter {
             if (req?.projectUser && this.engine.auth) {
                 row = this.engine.auth.injectOwnerForWrite(tableName, row, req.projectUser);
             }
-            const result = await this.engine.insert(tableName, row);
+            const rawRes = await this.engine.insert(tableName, row, { req, tableConfig });
+
+            if (rawRes && typeof rawRes === 'object' && rawRes.status === 'rejected') {
+                return {
+                    status: 'rejected',
+                    statusCode: rawRes.statusCode || 400,
+                    data: row,
+                    error: rawRes.error || 'Import rejected'
+                };
+            }
+
+            const result = (rawRes && typeof rawRes === 'object' && rawRes.newData !== undefined) ? rawRes.newData : rawRes;
             const insertedId = (result && typeof result === 'object') ? (result[pk] ?? result._id ?? result.id) : result;
             if (insertedId !== undefined && insertedId !== null && row[pk] === undefined) {
                 row[pk] = insertedId;
             }
             return { status: 'inserted', data: row, newData: result };
         } catch (err) {
-            return { status: 'rejected', data: row, error: err.message };
+            return { status: 'rejected', statusCode: err?.statusCode || 400, data: row, error: err.message };
         }
     }
 
@@ -129,15 +181,13 @@ class ExcelImporter {
         const tbl = this.engine.table ? this.engine.table(tableName) : null;
         const pk = tbl?.pkName || '_id';
         let targetId = row[pk] ?? row._id ?? row.id;
+        const partWhere = await this._resolvePartition(req, tableName, 'edit');
 
-        // Enforce row-level ownership BEFORE validation/FK leaks if PK is already supplied
-        if (targetId !== undefined && targetId !== null && targetId !== '' && req?.projectUser && this.engine.auth) {
-            const ownFilter = this.engine.auth.getOwnershipFilter(req.projectUser, tableName, req.projectRights || []);
-            if (ownFilter) {
-                const existingRow = await this.engine.getById(tableName, targetId);
-                if (!existingRow || Number(existingRow[ownFilter.column]) !== ownFilter.value) {
-                    return { status: 'rejected', statusCode: 403, data: row, error: 'Access Denied: You can only update your own records.' };
-                }
+        // Enforce partition + row-level ownership BEFORE validation/FK leaks if PK is already supplied
+        if (targetId !== undefined && targetId !== null && targetId !== '') {
+            const denied = await this._checkExistingWriteScope(tableName, targetId, req, partWhere);
+            if (denied) {
+                return { status: 'rejected', statusCode: denied.statusCode, data: row, error: denied.error };
             }
         }
 
@@ -179,15 +229,11 @@ class ExcelImporter {
             if (req?.projectUser && req.projectUser.role !== 'admin') {
                 delete row.user_id;
             }
-            if (req?.projectUser && this.engine.auth) {
-                const ownFilter = this.engine.auth.getOwnershipFilter(req.projectUser, tableName, req.projectRights || []);
-                if (ownFilter) {
-                    const existingRow = await this.engine.getById(tableName, targetId);
-                    if (!existingRow || Number(existingRow[ownFilter.column]) !== ownFilter.value) {
-                        return { status: 'rejected', statusCode: 403, data: row, error: 'Access Denied: You can only update your own records.' };
-                    }
-                }
+            const deniedAfterDup = await this._checkExistingWriteScope(tableName, targetId, req, partWhere);
+            if (deniedAfterDup) {
+                return { status: 'rejected', statusCode: deniedAfterDup.statusCode, data: row, error: deniedAfterDup.error };
             }
+            row = this._injectPartition(row, partWhere);
 
             // 5. validate required fields after authorization check
             const missing = this._validateRequired(row, tableConfig);
@@ -199,10 +245,21 @@ class ExcelImporter {
                 };
             }
 
-            const result = await this.engine.updateById(tableName, row, targetId);
-            return { status: 'updated', data: row, newData: result };
+            const rawRes = await this.engine.updateById(tableName, row, targetId, { req, tableConfig });
+
+            if (rawRes && typeof rawRes === 'object' && rawRes.status === 'rejected') {
+                return {
+                    status: 'rejected',
+                    statusCode: rawRes.statusCode || 400,
+                    data: row,
+                    error: rawRes.error || 'Update rejected'
+                };
+            }
+
+            const result = (rawRes && typeof rawRes === 'object' && rawRes.newData !== undefined) ? rawRes.newData : rawRes;
+            return { status: 'updated', data: row, newData: result ?? row };
         } catch (err) {
-            return { status: 'rejected', data: row, error: err.message };
+            return { status: 'rejected', statusCode: err?.statusCode || 400, data: row, error: err.message };
         }
     }
 

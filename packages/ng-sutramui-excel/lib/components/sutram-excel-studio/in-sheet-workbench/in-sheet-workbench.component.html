@@ -82,7 +82,7 @@
         <div class="wb-btn-wrap">
           <button type="button"
                   class="btn-workbench btn-workbench-add"
-                  [disabled]="!selectedTargetColValue || !newUiSutra.formula?.trim() || (newUiSutra.is_temp && !newUiSutra.display_name?.trim())"
+                  [disabled]="!selectedTargetColValue || !newUiSutra.formula.trim() || (newUiSutra.is_temp && !newUiSutra.display_name?.trim())"
                   (click)="onAddUiSutraClick()"
                   title="Add formula to this table">
             <i class="pi pi-plus me-1"></i>Add Formula
