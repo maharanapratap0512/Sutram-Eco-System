@@ -30,10 +30,17 @@ export interface InSheetDbTrigger {
 })
 export class InSheetWorkbenchComponent implements OnInit, OnChanges {
   @Input() isDarkMode: boolean = false;
-  @Input() tool: 'ui_sutras' | 'db_triggers' | 'reminders' | null = null;
+  @Input() tool: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard' | null = null;
   @Input() tableName: string = '';
   @Input() tableTitle: string = '';
   @Input() isAdmin: boolean = true;
+
+  // Filter Wizard Inputs & Outputs
+  @Input() activeFiltersCount: number = 0;
+  @Input() activeFilterRawQuery: string = '';
+  @Output() applyFilterWizard = new EventEmitter<any>();
+  @Output() clearFilterWizard = new EventEmitter<void>();
+  @Output() openDefaultFiltersModal = new EventEmitter<void>();
 
   // UI Sutras Inputs
   @Input() uiSutrasList: InSheetUiSutra[] = [];

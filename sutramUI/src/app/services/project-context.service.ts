@@ -7,7 +7,7 @@
 
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { BehaviorSubject, Observable, map, tap, catchError, of, throwError } from 'rxjs';
+import { BehaviorSubject, Observable, map, tap, catchError, finalize, shareReplay, of, throwError } from 'rxjs';
 import {
   ProjectItem,
   MasterUser,
@@ -44,6 +44,9 @@ export class ProjectContextService {
   private pendingLanProjectSlug: string = '';
   private projectSessionsMap: { [slug: string]: ProjectSessionState } = {};
   private projectUnmaskTokensMap: { [slug: string]: string[] } = {};
+  private lastSwitchedSlug: string = '';
+  private inFlightSwitchSlug: string = '';
+  private inFlightSwitch$: Observable<any> | null = null;
 
   constructor(private http: HttpClient) {
     this._restoreSession();
@@ -62,19 +65,19 @@ export class ProjectContextService {
       for (const k of legacyKeys) {
         localStorage.removeItem(k);
       }
-    } catch {}
+    } catch { }
   }
 
   private _persistProjectSessions(): void {
     try {
       sessionStorage.setItem('sutram_project_sessions', JSON.stringify(this.projectSessionsMap));
-    } catch {}
+    } catch { }
   }
 
   private _persistUnmaskTokens(): void {
     try {
       sessionStorage.setItem('sutram_project_unmask_tokens', JSON.stringify(this.projectUnmaskTokensMap));
-    } catch {}
+    } catch { }
   }
 
   private _restoreSession(): void {
@@ -97,7 +100,7 @@ export class ProjectContextService {
           // Scrub sensitive token from URL bar cleanly
           try {
             window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#project=${encodeURIComponent(hashProj)}`);
-          } catch {}
+          } catch { }
         }
       }
 
@@ -114,7 +117,7 @@ export class ProjectContextService {
             this.masterTokenValue = savedToken;
             this.masterUserSubject.next(u);
           }
-        } catch {}
+        } catch { }
       }
 
       const savedSessions = sessionStorage.getItem('sutram_project_sessions');
@@ -124,7 +127,7 @@ export class ProjectContextService {
           if (parsed && typeof parsed === 'object') {
             this.projectSessionsMap = parsed;
           }
-        } catch {}
+        } catch { }
       }
 
       const savedUnmask = sessionStorage.getItem('sutram_project_unmask_tokens');
@@ -134,7 +137,7 @@ export class ProjectContextService {
           if (parsed && typeof parsed === 'object') {
             this.projectUnmaskTokensMap = parsed;
           }
-        } catch {}
+        } catch { }
       }
 
       const savedOpen = sessionStorage.getItem('sutram_open_projects');
@@ -204,9 +207,7 @@ export class ProjectContextService {
 
         const currentActive = this.activeProject;
         if (currentActive && this.isProjectAuthenticated(currentActive.project_slug)) {
-          this.http.post(`/api/_sutram/master/projects/switch/${encodeURIComponent(currentActive.project_slug)}`, {}).subscribe({
-            error: (err) => console.warn(`[ProjectContextService] Server restore error:`, err?.message || err)
-          });
+          this.switchServerProject(currentActive.project_slug).subscribe();
         }
       }, 0);
     } catch (e) {
@@ -243,7 +244,7 @@ export class ProjectContextService {
           return parsed[slug];
         }
       }
-    } catch {}
+    } catch { }
     return null;
   }
 
@@ -299,7 +300,7 @@ export class ProjectContextService {
           return parsed[slug];
         }
       }
-    } catch {}
+    } catch { }
     return [];
   }
 
@@ -350,11 +351,14 @@ export class ProjectContextService {
     this.masterTokenValue = '';
     this.lanTokenValue = '';
     this.pendingLanProjectSlug = '';
+    this.lastSwitchedSlug = '';
+    this.inFlightSwitchSlug = '';
+    this.inFlightSwitch$ = null;
     try {
       sessionStorage.removeItem('sutram_master_user');
       sessionStorage.removeItem('sutram_master_token');
       sessionStorage.removeItem('sutram_lan_token');
-    } catch {}
+    } catch { }
     this._purgeLegacyLocalAuth();
     this.masterUserSubject.next(null);
     this.closeAllProjects();
@@ -372,7 +376,7 @@ export class ProjectContextService {
       this.openProjectsSubject.next(updated);
       try {
         sessionStorage.setItem('sutram_open_projects', JSON.stringify(updated));
-      } catch {}
+      } catch { }
     }
     this.setActiveProject(project);
   }
@@ -382,7 +386,7 @@ export class ProjectContextService {
     this.openProjectsSubject.next(list);
     try {
       sessionStorage.setItem('sutram_open_projects', JSON.stringify(list));
-    } catch {}
+    } catch { }
 
     // Closing a project locks it so reopening asks for its project password again
     this.clearProjectAuth(slug);
@@ -404,40 +408,71 @@ export class ProjectContextService {
     this._persistUnmaskTokens();
     try {
       sessionStorage.removeItem('sutram_open_projects');
-    } catch {}
+    } catch { }
     this.setActiveProject(null);
   }
 
+  public switchServerProject(slug: string, force: boolean = false): Observable<any> {
+    if (!slug) return of(null);
+    if (!force && this.lastSwitchedSlug === slug) {
+      return of({ success: true, cached: true });
+    }
+    if (this.inFlightSwitchSlug === slug && this.inFlightSwitch$) {
+      return this.inFlightSwitch$;
+    }
+
+    const obs = this.http.post(`/api/_sutram/master/projects/switch/${encodeURIComponent(slug)}`, {}).pipe(
+      tap(() => {
+        this.lastSwitchedSlug = slug;
+        console.log(`[ProjectContextService] Switched server active database to "${slug}"`);
+      }),
+      catchError((err) => {
+        console.warn(`[ProjectContextService] Server switch error:`, err?.message || err);
+        return of(null);
+      }),
+      finalize(() => {
+        if (this.inFlightSwitchSlug === slug) {
+          this.inFlightSwitchSlug = '';
+          this.inFlightSwitch$ = null;
+        }
+      }),
+      shareReplay({ bufferSize: 1, refCount: false })
+    );
+
+    this.inFlightSwitchSlug = slug;
+    this.inFlightSwitch$ = obs;
+    return obs;
+  }
+
   public setActiveProject(project: ProjectItem | null): void {
-    this.activeProjectSubject.next(project);
+    const prevSlug = this.activeProjectSubject.value?.project_slug || null;
+    const nextSlug = project?.project_slug || null;
+    if (prevSlug !== nextSlug) {
+      this.activeProjectSubject.next(project);
+    }
+
     if (project) {
       try {
         sessionStorage.setItem('sutram_active_project', JSON.stringify(project));
-      } catch {}
+      } catch { }
       const list = this.openProjectsSubject.value;
       if (!list.some(p => p.project_slug === project.project_slug)) {
         const updated = [...list, project];
         this.openProjectsSubject.next(updated);
         try {
           sessionStorage.setItem('sutram_open_projects', JSON.stringify(updated));
-        } catch {}
+        } catch { }
       }
-      // Notify server to sync active database slug context if authenticated
-      this.http.post(`/api/_sutram/master/projects/switch/${encodeURIComponent(project.project_slug)}`, {}).subscribe({
-        next: () => {
-          console.log(`[ProjectContextService] Switched server active database to "${project.project_slug}"`);
-        },
-        error: (err) => {
-          console.warn(`[ProjectContextService] Server switch error:`, err?.message || err);
-        }
-      });
+      // Deduplicated server active database sync
+      this.switchServerProject(project.project_slug).subscribe();
       // Sync strictly from per-project verified session (never auto-admin!)
       const existingSess = this.getProjectSession(project.project_slug);
       this.inProjectUserSubject.next(existingSess?.user || null);
     } else {
+      this.lastSwitchedSlug = '';
       try {
         sessionStorage.removeItem('sutram_active_project');
-      } catch {}
+      } catch { }
       this.inProjectUserSubject.next(null);
     }
   }
@@ -450,7 +485,7 @@ export class ProjectContextService {
         sessionStorage.setItem('sutram_master_token', this.masterTokenValue);
       }
       sessionStorage.setItem('sutram_master_user', JSON.stringify(user));
-    } catch {}
+    } catch { }
     // Reload projects for this user
     this.loadProjects().subscribe({
       next: (pRes) => {
@@ -661,6 +696,9 @@ export class ProjectContextService {
     this.masterTokenValue = '';
     this.lanTokenValue = '';
     this.pendingLanProjectSlug = '';
+    this.lastSwitchedSlug = '';
+    this.inFlightSwitchSlug = '';
+    this.inFlightSwitch$ = null;
     this.projectSessionsMap = {};
     this.projectUnmaskTokensMap = {};
 

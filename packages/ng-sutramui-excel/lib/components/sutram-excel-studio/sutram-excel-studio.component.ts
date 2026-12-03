@@ -77,6 +77,15 @@ export interface StudioSheetTab {
   recordCount?: number;
   lastSaved?: string;
   isDirty?: boolean;
+  isFilteredClone?: boolean;
+  cloneContext?: {
+    targetTable: string;
+    fkCol: string;
+    fkName: string;
+    sourceTable: string;
+    sourcePkVal: any;
+    sourceDisplay: string;
+  };
 }
 
 export interface SavedLocalSheetItem {
@@ -97,6 +106,10 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   @Input() set table(tableName: string) {
     if (tableName) {
       this.selectedTableName = tableName;
+      if (!this._workspaceInitialized) {
+        this._pendingInputTable = tableName;
+        return;
+      }
       if (this.activeSheetId !== tableName) {
         this.openTableInSheet(tableName);
       }
@@ -131,6 +144,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   }
 
   public getActiveProjectSlug(): string {
+    if (this.projectSlug) return this.projectSlug;
     if (this._apiBase && this._apiBase.includes('?')) {
       const q = this._apiBase.split('?')[1] || '';
       const params = new URLSearchParams(q);
@@ -138,13 +152,17 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       if (p) return p;
     }
     try {
-      const raw = localStorage.getItem('sutram_active_project');
+      const raw = sessionStorage.getItem('sutram_active_project');
       if (raw) {
         const p = JSON.parse(raw);
         if (p && p.project_slug) return p.project_slug;
       }
-    } catch {}
+    } catch { }
     return 'default';
+  }
+
+  public getResolvedProjectSlug(): string {
+    return this.getActiveProjectSlug();
   }
 
   @Output() public tableCreated = new EventEmitter<string>();
@@ -160,20 +178,191 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
   // ── Table Designer Modal State ──────────────────────────────
   public showTableDesignerModal: boolean = false;
+  public editTableName: string | null = null;
+  public tableActionMenu: {
+    visible: boolean;
+    x: number;
+    y: number;
+    table: string;
+    displayName: string;
+  } = { visible: false, x: 0, y: 0, table: '', displayName: '' };
 
   public openCreateTable(): void {
     if (!this.isAdmin) {
-      alert('नई तालिका केवल एडमिन द्वारा बनाई जा सकती है (Creating tables is admin only).');
+      alert('Creating tables is admin only.');
       return;
     }
+    this.editTableName = null;
     this.showTableDesignerModal = true;
     this.cdr.markForCheck();
   }
 
+  public openEditTable(tableName: string): void {
+    this.closeTableActionMenu();
+    if (!this.isAdmin) {
+      alert('Editing tables is admin only.');
+      return;
+    }
+    this.editTableName = tableName;
+    this.showTableDesignerModal = true;
+    this.cdr.markForCheck();
+  }
+
+  public openTableActionMenu(event: MouseEvent, tbl: { table: string; display_name: string }): void {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (this.tableActionMenu.visible && this.tableActionMenu.table === tbl.table) {
+      this.closeTableActionMenu();
+      return;
+    }
+
+    const menuWidth = 170;
+    const menuHeight = this.isAdmin ? 120 : 48;
+    const target = (event.currentTarget || event.target) as HTMLElement;
+    const rect = target?.getBoundingClientRect?.();
+
+    let x = event.type === 'contextmenu' ? event.clientX : (rect ? rect.right - menuWidth : event.clientX);
+    let y = event.type === 'contextmenu' ? event.clientY : (rect ? rect.bottom + 4 : event.clientY);
+
+    x = Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8));
+    y = y + menuHeight > window.innerHeight ? Math.max(8, y - menuHeight - 8) : y;
+
+    this.tableActionMenu = {
+      visible: true,
+      x,
+      y,
+      table: tbl.table,
+      displayName: tbl.display_name || tbl.table
+    };
+    this.cdr.markForCheck();
+  }
+
+  public closeTableActionMenu(): void {
+    if (this.tableActionMenu.visible) {
+      this.tableActionMenu.visible = false;
+      this.tableActionMenu.table = '';
+      this.cdr.markForCheck();
+    }
+  }
+
   public onTableCreated(tableName: string): void {
+    this.editTableName = null;
     this.refreshStudioTables(tableName);
     this.tableCreated.emit(tableName);
     this.cdr.markForCheck();
+  }
+
+  public onTableUpdated(tableName: string): void {
+    this.editTableName = null;
+    this.refTablesCache.clear();
+    // Clear cached workbook & header caches so updated schema, new columns, and default values render immediately
+    const existingTab = this.sheetTabs.find(t => t.id === tableName || (t.tableName === tableName && !t.isFilteredClone));
+    if (existingTab && this.sheetWorkbooks[existingTab.id]) {
+      delete this.sheetWorkbooks[existingTab.id];
+    }
+    if (this.sheetWorkbooks[tableName]) {
+      delete this.sheetWorkbooks[tableName];
+    }
+
+    // Refresh FK reference cache for this table in case another sheet references it
+    try {
+      this.refCache.preloadTables([tableName]);
+    } catch { }
+
+    const isCurrentlyActive = this.activeSheetId === tableName || this.selectedTableName === tableName;
+
+    this.api.getRegisteredTables().subscribe({
+      next: (tables: any[]) => {
+        this.tablesList = (tables || []).filter(t => !t.table.startsWith('sys_') && !t.table.startsWith('sqlite_'));
+        const updatedInfo = this.tablesList.find(t => t.table === tableName);
+        if (existingTab && updatedInfo?.display_name) {
+          existingTab.title = updatedInfo.display_name;
+        }
+
+        if (isCurrentlyActive) {
+          // Force full, immediate Excel grid recreation from fresh backend schema + rows
+          this._cachedVisibleHeaders = [];
+          this._lastAllColsRef = null;
+          this.allConfigColumns = [];
+          this.state.setRows([]);
+          this.onTableSelect(tableName, true, this.activeSheetId);
+        } else if (existingTab) {
+          this.openTableInSheet(tableName);
+        }
+        this.cdr.markForCheck();
+      },
+      error: (err: any) => {
+        console.error('[SutramStudio] Refresh after table update failed:', err);
+        if (isCurrentlyActive) {
+          this._cachedVisibleHeaders = [];
+          this._lastAllColsRef = null;
+          this.allConfigColumns = [];
+          this.state.setRows([]);
+          this.onTableSelect(tableName, true);
+        }
+        this.cdr.markForCheck();
+      }
+    });
+  }
+
+  public confirmDeleteTable(tableName: string, displayName?: string): void {
+    this.closeTableActionMenu();
+    if (!this.isAdmin) {
+      alert('Deleting tables is admin only.');
+      return;
+    }
+
+    this.api.getTableDetail(tableName).subscribe({
+      next: (res) => {
+        const d = res?.result || {};
+        const rows = d.rowCount || 0;
+        const refs: Array<{ table_name: string; column_name: string }> = d.referencingTables || [];
+
+        // STRICT DDL FK RESTRICTION: Block deletion if any other table references this table
+        if (refs.length > 0) {
+          const refList = refs.map(r => `• ${r.table_name} (column: ${r.column_name})`).join('\n');
+          alert(
+            `Cannot delete table "${displayName || tableName}" (${tableName}).\n\n` +
+            `This table is referenced by the following table(s):\n${refList}\n\n` +
+            `Delete the referencing table(s) or remove their foreign key columns first.`
+          );
+          return;
+        }
+
+        const warn = `Are you sure you want to permanently delete table "${displayName || tableName}" (${tableName})?\n\n• Existing rows to be lost: ${rows}\n\nThis action cannot be undone.`;
+
+        if (!window.confirm(warn)) return;
+
+        this.api.deleteTable(tableName).subscribe({
+          next: (delRes) => {
+            if (delRes && delRes.success) {
+              // Remove from favorites if starred
+              if (this.favoriteTables.has(tableName)) {
+                this.favoriteTables.delete(tableName);
+                localStorage.setItem('sutram_studio_favorites', JSON.stringify(Array.from(this.favoriteTables)));
+              }
+              // Close open tab if open
+              const openTab = this.sheetTabs.find(t => t.id === tableName || t.tableName === tableName);
+              if (openTab) {
+                this.deleteSheet(openTab);
+              }
+              this.refreshStudioTables();
+            } else {
+              alert('Error deleting table: ' + (delRes?.error || 'Unknown error'));
+            }
+            this.cdr.markForCheck();
+          },
+          error: (err) => {
+            alert('Error deleting table: ' + (err?.error?.error || err?.message || 'Server error'));
+            this.cdr.markForCheck();
+          }
+        });
+      },
+      error: (err) => {
+        alert('Error inspecting table: ' + (err?.error?.error || err?.message || 'Server error'));
+      }
+    });
   }
 
   // ── Declarative Feature Flags (Batteries-Included: All ON by default, toggleable by user flags) ──
@@ -182,9 +371,27 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   @Input() enableSearch: boolean = true;
   @Input() enableControlBar: boolean = true;
   @Input() enableAuth: boolean = false;
+  @Input() projectSlug: string = '';
+
+  @Output() sessionAuthenticated = new EventEmitter<{ projectSlug: string; user: any; rights: any[]; token: string }>();
+  @Output() sessionLocked = new EventEmitter<string>();
+  @Output() exitToHub = new EventEmitter<void>();
+  @Output() emergencyReset = new EventEmitter<void>();
 
   public showAuthDialog: boolean = false;
   public authDialogCanDismiss: boolean = true;
+  public projectSessionToken: string = '';
+  public lockUsername: string = '';
+  public lockPassword: string = '';
+  public lockErrorMessage: string = '';
+  public isLockAuthenticating: boolean = false;
+  public isCheckingAuth: boolean = false;
+  private _manualLockTriggered: boolean = false;
+
+  public get isProjectAuthenticated(): boolean {
+    if (!this.enableAuth) return true;
+    return !!(this.currentUser && this.projectSessionToken);
+  }
   @Input() enableStatsBar: boolean = true;
   @Input() enableUpload: boolean = true;
   @Input() enableAudit: boolean = true;
@@ -203,6 +410,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
   // ── Top Ribbon Navigation & Catalogs State ───────────────────
   public activeTopTab: 'home' | 'tables' | 'reports' | 'settings' = 'home';
+  public isRibbonCollapsed: boolean = false;
   public tableSearchQuery: string = '';
   public reportSearchQuery: string = '';
   public favoriteTables: Set<string> = new Set<string>();
@@ -223,7 +431,29 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   // Active Session Sheet Tabs (Rough & Favorites only)
   public sheetTabs: StudioSheetTab[] = [];
   public activeSheetId: string = 'rough_1';
-  public sheetWorkbooks: { [sheetId: string]: { rows: any[]; config?: SutramTableConfig; totalDbRecords?: number; loadedDbRecordCount?: number; deletedRowIds?: any[]; deletedRowsQueue?: any[]; allConfigColumns?: StudioConfigColumn[]; selectedColumnKeys?: Set<string>; inSheetTool?: 'ui_sutras' | 'db_triggers' | 'reminders' | null; frozenColKeys?: string[]; isHeaderFrozen?: boolean; originalSchemaOrder?: Map<string, number> } } = {};
+  public sheetWorkbooks: {
+    [sheetId: string]: {
+      rows: any[];
+      config?: SutramTableConfig;
+      totalDbRecords?: number;
+      loadedDbRecordCount?: number;
+      deletedRowIds?: any[];
+      deletedRowsQueue?: any[];
+      allConfigColumns?: StudioConfigColumn[];
+      selectedColumnKeys?: Set<string>;
+      inSheetTool?: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard' | null;
+      frozenColKeys?: string[];
+      isHeaderFrozen?: boolean;
+      originalSchemaOrder?: Map<string, number>;
+      columnFilters?: Record<string, Set<any>>;
+      filtersEnabled?: boolean;
+      dbSearchQuery?: string;
+      activeFilterRawQuery?: string;
+      activeFilterCriteriaCount?: number;
+      activeSort?: any;
+      referencingTables?: Array<{ table: string; display_name: string; fkCol: string; fkName: string; fkLabel: string; refCol: string; hasMultipleFks?: boolean }>;
+    };
+  } = {};
 
   // ── Column & Header Freeze Panes State ────────────────────────
   public originalSchemaOrder = new Map<string, number>();
@@ -231,7 +461,17 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   public isHeaderFrozen: boolean = true;
 
   // ── In-Sheet Contextual Workbench & Security State ────────────
-  public activeInSheetTool: 'ui_sutras' | 'db_triggers' | 'reminders' | null = null;
+  public activeInSheetTool: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard' | null = null;
+  public showOmniSearchModal: boolean = false;
+  public showDefaultFilterModal: boolean = false;
+  public showFilterWizardModal: boolean = false;
+  public activeFilterCriteriaCount: number = 0;
+  public activeFilterRawQuery: string = '';
+
+  // ── Referencing Tables (Context Menu) & Adaptive Table Order ───
+  public currentReferencingTables: Array<{ table: string; display_name: string; fkCol: string; fkName: string; fkLabel: string; refCol: string; hasMultipleFks?: boolean }> = [];
+  private refTablesCache: Map<string, Array<{ table: string; display_name: string; fkCol: string; fkName: string; fkLabel: string; refCol: string; hasMultipleFks?: boolean }>> = new Map();
+  private tableUsageStats: Record<string, { count: number; lastUsedAt: number }> = {};
   public showVisionModal: boolean = false;
   public unmaskedColumnsSet: Set<string> = new Set<string>();
   public unmaskedCellsSet: Set<string> = new Set<string>();
@@ -514,15 +754,16 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     // Additional Schema Columns if any
     if (Array.isArray(allSchemaCols)) {
       for (const sc of allSchemaCols) {
-        const colName = sc.col_name || sc.name;
+        let colName = sc.col_name || sc.name;
+        const isPk = !!sc.pk || colName === '_id' || colName === 'id';
+        if (isPk) colName = '_id';
         if (this.isTechnicalCol(colName) || processedCols.has(colName)) continue;
         processedCols.add(colName);
-        const isPk = !!sc.pk || colName === '_id';
         const isPwd = this.isPasswordCol(sc) || this.isPasswordCol({ key: colName });
         this.allConfigColumns.push({
           key: colName,
-          name: sc.name || colName,
-          short_name: isPk ? `${colName} (id)` : (sc.name || colName),
+          name: colName === '_id' ? '_id' : (sc.name || colName),
+          short_name: isPk ? `_id (id)` : (sc.name || colName),
           col_name: colName,
           group: null,
           type: isPk ? 'id' : (isPwd ? 'password' : (sc.type || sc.col_type || 'string')),
@@ -547,6 +788,10 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       });
       processedCols.add('_id');
     }
+
+    // Strip any redundant standalone 'id' column if it was just an alias for primary key
+    this.allConfigColumns = this.allConfigColumns.filter(c => !(c.key === 'id' && c.type === 'id'));
+    this.selectedColumnKeys.delete('id');
 
     if (this.selectedColumnKeys.size === 0 && this.allConfigColumns.length > 0) {
       const first = this.allConfigColumns.find(c => !c.group && c.key !== '_id') || this.allConfigColumns[0];
@@ -573,9 +818,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       if (c.group) return false;
       if (!q) return true;
       return (c.name && c.name.toLowerCase().includes(q)) ||
-             (c.short_name && c.short_name.toLowerCase().includes(q)) ||
-             (c.label && c.label.toLowerCase().includes(q)) ||
-             (c.key && c.key.toLowerCase().includes(q));
+        (c.short_name && c.short_name.toLowerCase().includes(q)) ||
+        (c.label && c.label.toLowerCase().includes(q)) ||
+        (c.key && c.key.toLowerCase().includes(q));
     });
   }
 
@@ -596,10 +841,10 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       const matchingCols = cols.filter(c => {
         if (!q) return true;
         return groupName.toLowerCase().includes(q) ||
-               (c.name && c.name.toLowerCase().includes(q)) ||
-               (c.short_name && c.short_name.toLowerCase().includes(q)) ||
-               (c.label && c.label.toLowerCase().includes(q)) ||
-               (c.key && c.key.toLowerCase().includes(q));
+          (c.name && c.name.toLowerCase().includes(q)) ||
+          (c.short_name && c.short_name.toLowerCase().includes(q)) ||
+          (c.label && c.label.toLowerCase().includes(q)) ||
+          (c.key && c.key.toLowerCase().includes(q));
       });
 
       if (q && matchingCols.length === 0) continue;
@@ -800,15 +1045,15 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     const t = (col.type || col.field_type || col.col_type || '').toLowerCase();
     const k = (col.key || col.name || col.col_name || '').toLowerCase();
     return t === 'password' ||
-           k === 'password' ||
-           k.endsWith('_password') ||
-           k.includes('password') ||
-           k === 'pwd' ||
-           k.endsWith('_pwd') ||
-           k === 'pin' ||
-           k.endsWith('_pin') ||
-           k === 'secret' ||
-           k === 'secret_hash';
+      k === 'password' ||
+      k.endsWith('_password') ||
+      k.includes('password') ||
+      k === 'pwd' ||
+      k.endsWith('_pwd') ||
+      k === 'pin' ||
+      k.endsWith('_pin') ||
+      k === 'secret' ||
+      k === 'secret_hash';
   }
 
   public isNumberCol(col: any): boolean {
@@ -816,7 +1061,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     const t = (col.type || col.field_type || '').toLowerCase();
     const k = (col.key || col.name || col.col_name || '').toLowerCase();
     return t === 'number' || t === 'integer' || t === 'numeric' || t === 'float' || t === 'decimal' ||
-           k === 'price' || k === 'amount' || k === 'total' || k === 'rate' || k === 'qty' || k === 'quantity';
+      k === 'price' || k === 'amount' || k === 'total' || k === 'rate' || k === 'qty' || k === 'quantity';
   }
 
   private saveColConfigTimeout: any = null;
@@ -864,11 +1109,11 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     // Save to localStorage immediately as local cache
     try {
       localStorage.setItem(`sutram_table_col_config_${tbl}`, JSON.stringify(payload));
-    } catch {}
+    } catch { }
 
     // Save to backend sys_meta
     this.api.saveTableUiConfig(tbl, payload).subscribe({
-      next: () => {},
+      next: () => { },
       error: (err) => console.warn('[SutramStudio] Auto-saving col config error:', err)
     });
   }
@@ -886,10 +1131,29 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         .filter(Boolean);
     }
 
-    // 1. Restore exact visibility selection
+    // Track which column keys existed when savedConfig was stored vs live schema columns
+    const liveKeys = new Set<string>(this.allConfigColumns.map(c => c.key));
+    const savedKnownKeys = new Set<string>();
+    savedCols.forEach((sc: any) => {
+      const k = sc.key || sc.col_name || sc.name || sc.column_name;
+      if (k) savedKnownKeys.add(k);
+    });
+    if (Array.isArray(selectedKeys)) {
+      selectedKeys.forEach(k => savedKnownKeys.add(k));
+    }
+
+    // 1. Restore exact visibility selection for existing columns + auto-show brand-new schema columns
+    let hasNewSchemaCols = false;
     if (Array.isArray(selectedKeys) && selectedKeys.length > 0) {
-      this.selectedColumnKeys = new Set(selectedKeys);
-      selectedKeys.forEach(k => this.ensureRowCellsForColumn(k));
+      const nextSelected = new Set<string>(selectedKeys.filter(k => liveKeys.has(k)));
+      this.allConfigColumns.forEach(c => {
+        if (!c.is_fk_subcol && !savedKnownKeys.has(c.key)) {
+          nextSelected.add(c.key);
+          hasNewSchemaCols = true;
+        }
+      });
+      this.selectedColumnKeys = nextSelected;
+      this.selectedColumnKeys.forEach(k => this.ensureRowCellsForColumn(k));
     }
 
     // 2. Restore custom label and display_format by exact key
@@ -936,6 +1200,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     }
     if (this.frozenColKeys.length > 0) {
       this.reorderColumnsForFreeze();
+    }
+
+    // Invalidate visible headers cache and persist if brand-new schema columns were auto-enabled
+    this._cachedVisibleHeaders = [];
+    this._lastAllColsRef = null;
+    if (hasNewSchemaCols) {
+      setTimeout(() => this.autoSaveColumnConfig(), 50);
     }
 
     this.cdr.markForCheck();
@@ -1191,73 +1462,196 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       this.booleanDisplayStyle = savedBoolStyle as any;
     }
 
-    // Load persisted active user and role
-    const savedActiveUser = localStorage.getItem('sutram_active_user');
-    let hasLoadedUser = false;
-    if (savedActiveUser) {
-      try {
-        const parsed = JSON.parse(savedActiveUser);
-        if (parsed && (parsed.role === 'admin' || parsed.role === 'author')) {
-          this.currentUser = parsed;
-          hasLoadedUser = true;
-        }
-      } catch {}
-    }
-    this.loadCurrentUserRights();
-
-    if (this.enableAuth && !hasLoadedUser) {
-      this.openAuthDialog(false);
-    }
+    // Never restore project auth from permanent localStorage
+    try { localStorage.removeItem('sutram_active_user'); } catch { }
 
     this.state.isAuditMode.set(this.mode === 'intelligent');
     this.state.filtersEnabled.set(this.enableFilters);
     this.state.sortingEnabled.set(this.enableSorting);
 
-    // Refresh saved local sheets list from localStorage
-    this.refreshSavedSheetsList();
+    if (this.enableAuth) {
+      this._restoreOrLockProjectSession();
+      return;
+    }
 
-    // Debounced direct database search
-    this.searchSub = this.searchSubject.pipe(
-      debounceTime(300),
-      distinctUntilChanged()
-    ).subscribe((query: string) => {
-      this.state.dbSearchQuery.set(query);
-      if (this.selectedTableName) {
-        this.loadDataChunk(this.selectedTableName, 0, 100, true);
-      }
-    });
+    // Standalone unauthenticated demo mode (only when [enableAuth]="false")
+    this.currentUser = { username: 'admin', display_name: 'Administrator', role: 'admin', can_ocr: 1 };
+    this._initializeAuthenticatedWorkspace();
+  }
 
-    // Reactive listener: automatically re-audit current grid rows whenever a referenced FK dataset finishes caching
-    this.refLoadedSub = this.refCache.tableLoaded$.subscribe((loadedTable: string) => {
-      const cfg = this.state.config();
-      if (!cfg || !cfg.headers) return;
-      const cleanLoaded = (loadedTable || '').toLowerCase().trim();
-      const hasRef = cfg.headers.some((h: any) => (h.ref_table || '').toLowerCase().trim() === cleanLoaded);
-      if (hasRef) {
-        const rows = this.state.rows();
-        if (rows && rows.length > 0) {
-          this.allConfigColumns
-            .filter(c => c.is_fk_subcol && (c.ref_table || '').toLowerCase().trim() === cleanLoaded && this.selectedColumnKeys.has(c.key))
-            .forEach(c => this.ensureRowCellsForColumn(c.key));
-          this.audit.auditAll(rows, cfg.headers);
-          this.state.setRows([...rows]);
-          this.cdr.markForCheck();
+  private _workspaceInitialized: boolean = false;
+  private _pendingInputTable: string = '';
+  private _activeSheetLoadToken: number = 0;
+  private _inFlightSelectKey: string = '';
+  private _activeTableConfigSub?: Subscription;
+  private _activeDataChunkSub?: Subscription;
+
+  private _restoreOrLockProjectSession(): void {
+    const slug = this.getResolvedProjectSlug();
+    try {
+      const rawSessions = sessionStorage.getItem('sutram_project_sessions');
+      if (rawSessions) {
+        const parsed = JSON.parse(rawSessions);
+        const sess = parsed?.[slug];
+        if (sess && sess.token && sess.user) {
+          this._manualLockTriggered = false;
+          // Optimistically restore session immediately so ng serve/page refresh never flashes lock screen
+          this._applyAuthenticatedResult({
+            user: sess.user,
+            rights: sess.rights || [],
+            token: sess.token
+          }, false);
+
+          // Verify live user & refresh permissions quietly in background
+          this.api.getMe().subscribe({
+            next: (res) => {
+              if (res && res.success && res.result?.user) {
+                this._syncLiveSessionUser(res.result.user, res.result.rights || [], sess.token);
+              }
+            },
+            error: (err) => {
+              // Only lock out on explicit 401 unauthorized; survive transient reload/proxy hiccups
+              if (err?.status === 401) {
+                this.lockSession();
+              }
+            }
+          });
+          return;
         }
       }
-    });
+    } catch { }
+
+    // No valid session in sessionStorage -> attempt blank-password auto-login unless user explicitly locked
+    this.currentUser = null;
+    this.projectSessionToken = '';
+    this.tablesList = [];
+
+    if (!this._manualLockTriggered) {
+      this.isCheckingAuth = true;
+      this.cdr.markForCheck();
+      this.api.autoLogin().subscribe({
+        next: (res) => {
+          this.isCheckingAuth = false;
+          if (res && res.success && res.autoLogin && res.result?.user && res.result?.token) {
+            this._applyAuthenticatedResult(res.result, true);
+          } else {
+            this.cdr.markForCheck();
+          }
+        },
+        error: () => {
+          this.isCheckingAuth = false;
+          this.cdr.markForCheck();
+        }
+      });
+      return;
+    }
+
+    this.cdr.markForCheck();
+  }
+
+  private _syncLiveSessionUser(user: any, rights: any[], token: string): void {
+    const slug = this.getResolvedProjectSlug();
+    this.currentUser = {
+      _id: user._id,
+      username: user.username,
+      display_name: user.display_name || user.username,
+      role: user.role || 'author',
+      can_ocr: user.can_ocr !== undefined ? user.can_ocr : 1
+    };
+    this._syncUserRightsMap(rights);
+    this.applyUserRightsToCurrentView();
+
+    if (slug && token) {
+      try {
+        const raw = sessionStorage.getItem('sutram_project_sessions');
+        const map = raw ? JSON.parse(raw) : {};
+        map[slug] = {
+          projectSlug: slug,
+          user: this.currentUser,
+          rights: rights || [],
+          token
+        };
+        sessionStorage.setItem('sutram_project_sessions', JSON.stringify(map));
+      } catch { }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private _syncUserRightsMap(rights: any[]): void {
+    this.currentUserRightsMap.clear();
+    if (Array.isArray(rights)) {
+      rights.forEach((r: any) => {
+        this.currentUserRightsMap.set(r.table_name, {
+          can_view: r.can_view !== 0 && r.can_view !== false,
+          can_edit: r.can_edit !== 0 && r.can_edit !== false,
+          can_delete: r.can_delete !== 0 && r.can_delete !== false,
+          can_unmask: r.can_unmask !== 0 && r.can_unmask !== false
+        });
+      });
+    }
+  }
+
+  private _initializeAuthenticatedWorkspace(): void {
+    this.loadCurrentUserRights();
+    this.refreshSavedSheetsList();
+    try {
+      const slug = this.getActiveProjectSlug();
+      this.isRibbonCollapsed = localStorage.getItem(`sutram_studio_ribbon_collapsed_${slug}`) === 'true';
+    } catch { }
+
+    if (!this._workspaceInitialized) {
+      this._workspaceInitialized = true;
+
+      // Debounced direct database search
+      this.searchSub = this.searchSubject.pipe(
+        debounceTime(300),
+        distinctUntilChanged()
+      ).subscribe((query: string) => {
+        this.state.dbSearchQuery.set(query);
+        if (this.selectedTableName) {
+          this.loadDataChunk(this.selectedTableName, 0, 100, true);
+        }
+      });
+
+      // Reactive listener: automatically re-audit current grid rows whenever a referenced FK dataset finishes caching
+      this.refLoadedSub = this.refCache.tableLoaded$.subscribe((loadedTable: string) => {
+        const cfg = this.state.config();
+        if (!cfg || !cfg.headers) return;
+        const cleanLoaded = (loadedTable || '').toLowerCase().trim();
+        const hasRef = cfg.headers.some((h: any) => (h.ref_table || '').toLowerCase().trim() === cleanLoaded);
+        if (hasRef) {
+          const rows = this.state.rows();
+          if (rows && rows.length > 0) {
+            this.allConfigColumns
+              .filter(c => c.is_fk_subcol && (c.ref_table || '').toLowerCase().trim() === cleanLoaded && this.selectedColumnKeys.has(c.key))
+              .forEach(c => this.ensureRowCellsForColumn(c.key));
+            this.audit.auditAll(rows, cfg.headers);
+            this.state.setRows([...rows]);
+            this.cdr.markForCheck();
+          }
+        }
+      });
+    }
 
     this.loadTablesList();
 
-    // Check active reminders on startup & pulse every 45s
+    // Check active reminders on startup & pulse every 45s (only while authenticated)
+    if (this.reminderPollingTimer) {
+      clearInterval(this.reminderPollingTimer);
+    }
     this.checkActiveReminders(true);
     this.reminderPollingTimer = setInterval(() => {
-      this.checkActiveReminders(false);
+      if (!this.enableAuth || this.isProjectAuthenticated) {
+        this.checkActiveReminders(false);
+      }
     }, 45000);
   }
 
   public ngOnDestroy(): void {
     this.searchSub?.unsubscribe();
     this.refLoadedSub?.unsubscribe();
+    this._activeTableConfigSub?.unsubscribe();
+    this._activeDataChunkSub?.unsubscribe();
     if (this.reminderPollingTimer) {
       clearInterval(this.reminderPollingTimer);
       this.reminderPollingTimer = null;
@@ -1460,9 +1854,82 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     );
   }
 
+  private _openTablesSig: string = '';
+  private _openTablesSetCache: Set<string> = new Set<string>();
+  public get openTableNamesSet(): Set<string> {
+    const sig = (this.sheetTabs || []).map(t => t.tableName || '').join('|');
+    if (sig !== this._openTablesSig) {
+      this._openTablesSig = sig;
+      this._openTablesSetCache = new Set(
+        (this.sheetTabs || []).filter(t => t.type === 'table' && t.tableName).map(t => t.tableName!)
+      );
+    }
+    return this._openTablesSetCache;
+  }
+
+  private _openReportsSig: string = '';
+  private _openReportsSetCache: Set<string> = new Set<string>();
+  public get openReportIdsSet(): Set<string> {
+    const sig = (this.sheetTabs || []).map(t => t.reportId || '').join('|');
+    if (sig !== this._openReportsSig) {
+      this._openReportsSig = sig;
+      this._openReportsSetCache = new Set(
+        (this.sheetTabs || []).filter(t => t.type === 'report' && t.reportId).map(t => t.reportId!)
+      );
+    }
+    return this._openReportsSetCache;
+  }
+
   public setTopTab(tab: 'home' | 'tables' | 'reports' | 'settings'): void {
-    this.activeTopTab = tab;
+    if (!this.isRibbonCollapsed && this.activeTopTab === tab) {
+      this.isRibbonCollapsed = true;
+    } else {
+      this.activeTopTab = tab;
+      this.isRibbonCollapsed = false;
+    }
+    try {
+      const slug = this.getActiveProjectSlug();
+      localStorage.setItem(`sutram_studio_ribbon_collapsed_${slug}`, String(this.isRibbonCollapsed));
+    } catch { }
     this.cdr.markForCheck();
+  }
+
+  public onRibbonMenuAction(
+    ev: { type: string; payload?: any; event?: any; target?: any },
+    colConfigOp?: any
+  ): void {
+    const handlers: Record<string, () => void> = {
+      createTable: () => this.openCreateTable(),
+      editTable: () => this.openEditTable(ev.payload),
+      toggleFavoriteTable: () => this.toggleFavoriteTable(ev.payload),
+      deleteTable: () => this.confirmDeleteTable(ev.payload?.table, ev.payload?.displayName),
+      openColumns: () => colConfigOp?.toggle(ev.event, ev.target),
+      toggleBold: () => this.toggleBold(),
+      setAlign: () => this.setTextAlign(ev.payload),
+      openOmniSearch: () => this.openOmniSearch(),
+      toggleFilters: () => this.state.toggleFiltersEnabled(),
+      openFilterWizard: () => this.openFilterWizard(),
+      toggleSorting: () => this.state.toggleSortingEnabled(),
+      refreshData: () => this.onRefreshData(),
+      openFileManager: () => this.openFileManager(),
+      exportExcel: () => this.exportExcel(),
+      clearSheet: () => this.onClearSheet(),
+      toggleHeaderFreeze: () => this.toggleHeaderFreeze(),
+      toggleActiveColFreeze: () => this.toggleActiveColumnFreeze(),
+      toggleActiveColumnMask: () => this.toggleActiveColumnMask(),
+      toggleActiveCellMask: () => this.toggleActiveCellMask(),
+      openDefaultFilters: () => this.openDefaultFiltersModal(),
+      toggleInSheetTool: () => this.toggleInSheetTool(ev.payload),
+      openVision: () => this.openVisionModal(),
+      setBooleanStyle: () => this.setBooleanStyle(ev.payload),
+      openUsersPermissions: () => this.openUsersPermissionsModal(),
+      openReminderManager: () => this.openReminderManagerModal(),
+      openReminderResults: () => this.openReminderResultsSheet()
+    };
+    const fn = handlers[ev.type];
+    if (fn) {
+      fn();
+    }
   }
 
   public setBooleanStyle(style: 'checkbox' | 'badge'): void {
@@ -1652,12 +2119,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   };
 
   // 4. Role & User Management (Frontend Rights Control)
-  public currentUser: { username: string; display_name: string; role: 'admin' | 'author'; can_ocr?: number | boolean } = {
-    username: 'admin',
-    display_name: 'Administrator',
-    role: 'admin',
-    can_ocr: 1
-  };
+  public currentUser: { _id?: number; username: string; display_name: string; role: 'admin' | 'author'; can_ocr?: number | boolean } | null = null;
   public showUserManagementModal: boolean = false;
   public usersList: any[] = [];
   public isLoadingUsers: boolean = false;
@@ -1671,13 +2133,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     active: number;
     can_ocr?: number;
   } = {
-    username: '',
-    password: '',
-    display_name: '',
-    role: 'author',
-    active: 1,
-    can_ocr: 1
-  };
+      username: '',
+      password: '',
+      display_name: '',
+      role: 'author',
+      active: 1,
+      can_ocr: 1
+    };
   public roleDropdownOptions = [
     { label: '👑 Admin (पूर्ण नियंत्रण - Triggers, Schema, Rules)', value: 'admin' },
     { label: '👤 Author (ऑपरेशनल - View, Edit, Column Visibility & Style)', value: 'author' }
@@ -1703,53 +2165,148 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   }
 
   public lockSession(): void {
-    this.authDialogCanDismiss = false;
-    this.showAuthDialog = true;
-    this.cdr.markForCheck();
-  }
-
-  public onAuthenticated(event: { user: any; rights: any[] }): void {
-    if (event && event.user) {
-      this.currentUser = {
-        username: event.user.username,
-        display_name: event.user.display_name || event.user.username,
-        role: event.user.role || 'author',
-        can_ocr: event.user.can_ocr !== undefined ? event.user.can_ocr : 1
-      };
-      try {
-        localStorage.setItem('sutram_active_user', JSON.stringify(this.currentUser));
-      } catch {}
-
-      this.currentUserRightsMap.clear();
-      if (Array.isArray(event.rights)) {
-        event.rights.forEach((r: any) => {
-          this.currentUserRightsMap.set(r.table_name, {
-            can_view: r.can_view !== 0 && r.can_view !== false,
-            can_edit: r.can_edit !== 0 && r.can_edit !== false,
-            can_delete: r.can_delete !== 0 && r.can_delete !== false,
-            can_unmask: r.can_unmask !== 0 && r.can_unmask !== false
-          });
-        });
+    this._manualLockTriggered = true;
+    const slug = this.getResolvedProjectSlug();
+    this.currentUser = null;
+    this.projectSessionToken = '';
+    this.lockPassword = '';
+    this.lockErrorMessage = '';
+    this.currentUserRightsMap.clear();
+    this.tablesList = [];
+    this.sheetTabs = [];
+    this.activeAlerts = [];
+    this.showAuthDialog = false;
+    if (this.reminderPollingTimer) {
+      clearInterval(this.reminderPollingTimer);
+      this.reminderPollingTimer = undefined;
+    }
+    try {
+      const raw = sessionStorage.getItem('sutram_project_sessions');
+      if (raw && slug) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed[slug]) {
+          delete parsed[slug];
+          sessionStorage.setItem('sutram_project_sessions', JSON.stringify(parsed));
+        }
       }
-      this.applyUserRightsToCurrentView();
-      this.showAuthDialog = false;
+      const rawUnmask = sessionStorage.getItem('sutram_project_unmask_tokens');
+      if (rawUnmask && slug) {
+        const parsedU = JSON.parse(rawUnmask);
+        if (parsedU && parsedU[slug]) {
+          delete parsedU[slug];
+          sessionStorage.setItem('sutram_project_unmask_tokens', JSON.stringify(parsedU));
+        }
+      }
+    } catch { }
+    this.sessionLocked.emit(slug);
+    this.cdr.markForCheck();
+  }
+
+  public onLockGateLogin(): void {
+    this.lockErrorMessage = '';
+    if (!this.lockUsername || !this.lockUsername.trim()) {
+      this.lockErrorMessage = 'यूज़रनेम आवश्यक है (Username is required)';
       this.cdr.markForCheck();
+      return;
+    }
+
+    this.isLockAuthenticating = true;
+    this.cdr.markForCheck();
+
+    this.api.login({
+      username: this.lockUsername.trim(),
+      password: (this.lockPassword ?? '').trim()
+    }).subscribe({
+      next: (res: any) => {
+        this.isLockAuthenticating = false;
+        if (res && res.success && res.result) {
+          this.lockPassword = '';
+          this._applyAuthenticatedResult(res.result, true);
+        } else {
+          this.lockErrorMessage = res?.error || 'अमान्य यूज़रनेम या पासवर्ड (Invalid username or password)';
+        }
+        this.cdr.markForCheck();
+      },
+      error: (err: any) => {
+        this.isLockAuthenticating = false;
+        this.lockErrorMessage = err?.error?.error || err?.message || 'सर्वर से कनेक्ट करने में त्रुटि (Connection error)';
+        this.cdr.markForCheck();
+      }
+    });
+  }
+
+  public onLockExitToHub(): void {
+    this.exitToHub.emit();
+  }
+
+  public onLockEmergencyReset(): void {
+    this.emergencyReset.emit();
+  }
+
+  private _applyAuthenticatedResult(result: { user: any; rights: any[]; token?: string }, emitEvent: boolean = true): void {
+    if (!result || !result.user) return;
+    this._manualLockTriggered = false;
+    this.isCheckingAuth = false;
+    const slug = this.getResolvedProjectSlug();
+    const token = result.token || result.user?.token || this.projectSessionToken || '';
+    this.currentUser = {
+      _id: result.user._id,
+      username: result.user.username,
+      display_name: result.user.display_name || result.user.username,
+      role: result.user.role || 'author',
+      can_ocr: result.user.can_ocr !== undefined ? result.user.can_ocr : 1
+    };
+    this.projectSessionToken = token;
+
+    if (slug && token) {
+      try {
+        const raw = sessionStorage.getItem('sutram_project_sessions');
+        const map = raw ? JSON.parse(raw) : {};
+        map[slug] = {
+          projectSlug: slug,
+          user: this.currentUser,
+          rights: result.rights || [],
+          token
+        };
+        sessionStorage.setItem('sutram_project_sessions', JSON.stringify(map));
+      } catch { }
+    }
+
+    this._syncUserRightsMap(result.rights || []);
+
+    if (emitEvent && slug) {
+      this.sessionAuthenticated.emit({
+        projectSlug: slug,
+        user: this.currentUser,
+        rights: result.rights || [],
+        token
+      });
+    }
+
+    this._initializeAuthenticatedWorkspace();
+    this.applyUserRightsToCurrentView();
+    this.showAuthDialog = false;
+    this.cdr.markForCheck();
+  }
+
+  public onAuthenticated(event: { user: any; rights: any[]; token?: string }): void {
+    if (event && event.user) {
+      // Clear previous user's open tabs and unmask tokens when switching account
+      this.sheetTabs = [];
+      this.selectedTableName = '';
+      this.unmaskedColumnsSet.clear();
+      this.unmaskedCellsSet.clear();
+      this._applyAuthenticatedResult(event, true);
     }
   }
 
-  public switchRole(role: 'admin' | 'author'): void {
-    if (!this.currentUser) {
-      this.currentUser = { username: 'admin', display_name: 'Administrator', role: 'admin', can_ocr: 1 };
-    }
-    this.currentUser.role = role;
-    localStorage.setItem('sutram_active_user', JSON.stringify(this.currentUser));
-    this.loadCurrentUserRights();
-    this.applyUserRightsToCurrentView();
-    this.cdr.markForCheck();
+  public switchRole(_role: 'admin' | 'author'): void {
+    // Switching role requires real credential verification via auth dialog
+    this.openAuthDialog(true);
   }
 
   public toggleRole(): void {
-    this.switchRole(this.isAdmin ? 'author' : 'admin');
+    this.openAuthDialog(true);
   }
 
   // ── Table Config Actions ─────────────────────────────────────
@@ -2047,7 +2604,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     let fieldMap = {};
     try {
       fieldMap = JSON.parse(this.newTriggerDef.field_map_str || '{}');
-    } catch {}
+    } catch { }
 
     const payload = {
       trigger_name: this.newTriggerDef.trigger_name,
@@ -2185,14 +2742,8 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     });
   }
 
-  public setCurrentActiveUser(u: any): void {
-    this.currentUser = {
-      username: u.username,
-      display_name: u.display_name || u.username,
-      role: u.role || 'author'
-    };
-    localStorage.setItem('sutram_active_user', JSON.stringify(this.currentUser));
-    this.cdr.markForCheck();
+  public setCurrentActiveUser(_u: any): void {
+    this.openAuthDialog(true);
   }
 
   // ── Reactive Cell Changed & Highlight Auto-persistence ────────
@@ -2243,13 +2794,63 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       }
     }
 
+    // Filtered Clone Sheet: auto-populate locked FK on first user edit of a brand-new row
+    const activeCloneTab = this.sheetTabs.find(t => t.id === this.activeSheetId);
+    if (
+      activeCloneTab?.isFilteredClone &&
+      activeCloneTab.cloneContext &&
+      row.isNew &&
+      event.colKey !== 'hl' &&
+      event.value !== '' &&
+      event.value !== null &&
+      event.value !== undefined
+    ) {
+      const ctx = activeCloneTab.cloneContext;
+      const fkColDef = this.allConfigColumns.find(
+        c => !c.is_fk_subcol && !c.is_fk_raw && (c.col_name === ctx.fkCol || c.key === ctx.fkName || c.name === ctx.fkName || c.key === ctx.fkCol)
+      );
+      if (fkColDef && event.colKey !== fkColDef.key) {
+        const curVal = row.cells?.[fkColDef.key]?.value;
+        if (curVal === undefined || curVal === null || String(curVal).trim() === '') {
+          const fkDisplayVal = ctx.sourceDisplay || ctx.sourcePkVal;
+          row.cells[fkColDef.key] = { value: fkDisplayVal, isValid: true };
+          const refAs = fkColDef.ref_as || fkColDef.ref_table;
+          const rawIdCol = this.allConfigColumns.find(
+            c => c.is_fk_raw && (c.col_name === ctx.fkCol || c.ref_as === refAs || c.ref_table === ctx.sourceTable)
+          );
+          if (rawIdCol) {
+            row.cells[rawIdCol.key] = { value: ctx.sourcePkVal, isValid: true };
+          }
+          const refMatch = this.refCache.findRefMatch(ctx.sourceTable, String(ctx.sourceDisplay || ''), undefined, ctx.sourcePkVal);
+          if (refMatch?.found && refMatch.item) {
+            const subCols = this.allConfigColumns.filter(c => c.is_fk_subcol && (c.ref_as === refAs || c.ref_table === ctx.sourceTable));
+            subCols.forEach(sc => {
+              const propName = sc.sub_col_name || sc.col_name;
+              if (propName && refMatch.item[propName] !== undefined) {
+                row.cells[sc.key] = { value: refMatch.item[propName], isValid: true };
+              }
+            });
+          }
+          this.cdr.markForCheck();
+        }
+      }
+    }
+
     if (event.colKey === 'hl') {
-      const rowId = row._rawOriginal?._id ?? row._rawOriginal?.id ?? row.cells?.['_id']?.value;
+      const headers = this.state.headers() || [];
+      const pkHeader = headers.find((h: any) => h.is_pk || h.pk);
+      const pkCol = pkHeader ? (pkHeader.col_name || pkHeader.name) : null;
+      const rowId = (pkCol && row.cells?.[pkCol]?.value !== undefined && row.cells[pkCol].value !== null)
+        ? row.cells[pkCol].value
+        : (row._rawOriginal?._id ?? row._rawOriginal?.id ?? (row as any)._id ?? (row as any).id ?? row.cells?.['_id']?.value ?? row.cells?.['id']?.value);
       if (rowId !== undefined && rowId !== null && this.currentActiveTableName && !this.isCurrentSheetRough) {
-        this.api.updateRow(this.currentActiveTableName, {
-          _id: rowId,
+        const updatePayload: any = {
           hl: event.value ? 1 : 0
-        }).subscribe({
+        };
+        if (pkCol) updatePayload[pkCol] = rowId;
+        updatePayload._id = rowId;
+        updatePayload.id = rowId;
+        this.api.updateRow(this.currentActiveTableName, updatePayload).subscribe({
           next: () => {
             if (row._rawOriginal) row._rawOriginal.hl = event.value ? 1 : 0;
             this.cdr.markForCheck();
@@ -2467,7 +3068,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     }
   }
 
-  public get filteredTables(): Array<{ table: string; display_name: string }> {
+  public get permittedTablesCount(): number {
     let list = (this.tablesList || []).filter(t => !t.table.startsWith('sys_') && !t.table.startsWith('sqlite_'));
     if (!this.isAdmin) {
       list = list.filter(t => {
@@ -2475,6 +3076,80 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         return !rights || rights.can_view;
       });
     }
+    return list.length;
+  }
+
+  private getOpenTableNamesSet(): Set<string> {
+    const openSet = new Set<string>();
+    for (const tab of this.sheetTabs || []) {
+      if (tab.type === 'table' && tab.tableName) {
+        openSet.add(tab.tableName);
+      }
+    }
+    return openSet;
+  }
+
+  private getAdaptiveScore(tableName: string): number {
+    const stat = this.tableUsageStats[tableName];
+    if (!stat) return 0;
+    const freqScore = Math.log1p(stat.count || 0) * 40;
+    const ageHours = Math.max(0, (Date.now() - (stat.lastUsedAt || 0)) / 3600000);
+    const recencyScore = 60 / (1 + ageHours / 24);
+    return freqScore + recencyScore;
+  }
+
+  private sortTablesOpenAndAdaptive(list: Array<{ table: string; display_name: string }>): Array<{ table: string; display_name: string }> {
+    const openSet = this.getOpenTableNamesSet();
+    return [...list].sort((a, b) => {
+      const aOpen = openSet.has(a.table) ? 1 : 0;
+      const bOpen = openSet.has(b.table) ? 1 : 0;
+      if (aOpen !== bOpen) return bOpen - aOpen;
+
+      const scoreDiff = this.getAdaptiveScore(b.table) - this.getAdaptiveScore(a.table);
+      if (Math.abs(scoreDiff) > 0.001) return scoreDiff;
+
+      const labelA = (a.display_name || a.table || '').toLowerCase();
+      const labelB = (b.display_name || b.table || '').toLowerCase();
+      return labelA.localeCompare(labelB);
+    });
+  }
+
+  private loadTableUsageStats(): void {
+    try {
+      const slug = this.getActiveProjectSlug();
+      const raw = localStorage.getItem(`sutram_table_usage_${slug}`);
+      this.tableUsageStats = raw ? JSON.parse(raw) : {};
+    } catch {
+      this.tableUsageStats = {};
+    }
+  }
+
+  private recordTableUsage(tableName: string): void {
+    if (!tableName || tableName.startsWith('sys_') || tableName.startsWith('sqlite_')) return;
+    const prev = this.tableUsageStats[tableName] || { count: 0, lastUsedAt: 0 };
+    this.tableUsageStats[tableName] = {
+      count: (prev.count || 0) + 1,
+      lastUsedAt: Date.now()
+    };
+    try {
+      const slug = this.getActiveProjectSlug();
+      localStorage.setItem(`sutram_table_usage_${slug}`, JSON.stringify(this.tableUsageStats));
+    } catch { }
+  }
+
+  public get orderedTablesForOmni(): Array<{ table: string; display_name: string }> {
+    let list = (this.tablesList || []).filter(t => !t.table.startsWith('sys_') && !t.table.startsWith('sqlite_'));
+    if (!this.isAdmin) {
+      list = list.filter(t => {
+        const rights = this.currentUserRightsMap.get(t.table);
+        return !rights || rights.can_view;
+      });
+    }
+    return this.sortTablesOpenAndAdaptive(list);
+  }
+
+  public get filteredTables(): Array<{ table: string; display_name: string }> {
+    const list = this.orderedTablesForOmni;
     const q = (this.tableSearchQuery || '').toLowerCase().trim();
     if (!q) return list;
     return list.filter(t =>
@@ -2498,11 +3173,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       event.stopPropagation();
       event.preventDefault();
     }
-    if (this.favoriteTables.has(tableName)) {
-      this.favoriteTables.delete(tableName);
+    const next = new Set(this.favoriteTables);
+    if (next.has(tableName)) {
+      next.delete(tableName);
     } else {
-      this.favoriteTables.add(tableName);
+      next.add(tableName);
     }
+    this.favoriteTables = next;
     localStorage.setItem('sutram_studio_favorites', JSON.stringify(Array.from(this.favoriteTables)));
     this.cdr.markForCheck();
   }
@@ -2512,11 +3189,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       event.stopPropagation();
       event.preventDefault();
     }
-    if (this.favoriteReports.has(reportId)) {
-      this.favoriteReports.delete(reportId);
+    const next = new Set(this.favoriteReports);
+    if (next.has(reportId)) {
+      next.delete(reportId);
     } else {
-      this.favoriteReports.add(reportId);
+      next.add(reportId);
     }
+    this.favoriteReports = next;
     localStorage.setItem('sutram_favorite_reports', JSON.stringify(Array.from(this.favoriteReports)));
     this.cdr.markForCheck();
   }
@@ -2537,7 +3216,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         return;
       }
     }
-    const foundTab = this.sheetTabs.find(t => t.id === tableName || t.tableName === tableName);
+    const foundTab = this.sheetTabs.find(t => !t.isFilteredClone && (t.id === tableName || t.tableName === tableName));
     if (foundTab) {
       this.switchSheet(foundTab.id);
     } else {
@@ -2555,6 +3234,62 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       this.sheetTabs.push(newTab);
       this.switchSheet(newTab.id);
     }
+    this.cdr.markForCheck();
+  }
+
+  public openReferenceCloneSheet(event: {
+    table: string;
+    display_name: string;
+    fkCol: string;
+    fkName: string;
+    sourcePkVal: any;
+    sourceDisplay: string;
+  }): void {
+    if (!event?.table || event.sourcePkVal === undefined || event.sourcePkVal === null) return;
+    if (!this.isAdmin) {
+      const rights = this.currentUserRightsMap.get(event.table);
+      if (rights && !rights.can_view) {
+        alert(`Access Restricted: You do not have permission to view table "${event.table}".`);
+        return;
+      }
+    }
+
+    const cloneTabId = `ref__${event.table}__${event.fkCol}__${String(event.sourcePkVal)}`;
+    const existingClone = this.sheetTabs.find(t => t.id === cloneTabId);
+    if (existingClone) {
+      this.switchSheet(existingClone.id);
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const sourceTable = this.currentActiveTableName || this.selectedTableName;
+    const rawLabel = (event.sourceDisplay || String(event.sourcePkVal)).trim();
+    const shortLabel = rawLabel.length > 22 ? rawLabel.slice(0, 21) + '…' : rawLabel;
+    const targetTitle = event.display_name || event.table;
+
+    const cloneTab: StudioSheetTab = {
+      id: cloneTabId,
+      title: `${targetTitle} · ${shortLabel}`,
+      icon: 'pi-filter',
+      type: 'table',
+      tableName: event.table,
+      isLoaded: false,
+      recordCount: 0,
+      isFilteredClone: true,
+      cloneContext: {
+        targetTable: event.table,
+        fkCol: event.fkCol,
+        fkName: event.fkName,
+        sourceTable,
+        sourcePkVal: event.sourcePkVal,
+        sourceDisplay: rawLabel
+      }
+    };
+
+    const activeIdx = this.sheetTabs.findIndex(t => t.id === this.activeSheetId);
+    const insertIdx = activeIdx >= 0 ? activeIdx + 1 : this.sheetTabs.length;
+    this.sheetTabs.splice(insertIdx, 0, cloneTab);
+    this.switchSheet(cloneTab.id);
     this.cdr.markForCheck();
   }
 
@@ -2602,6 +3337,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         this.switchSheet(nextTab.id);
       }
     }
+    if (this.sheetWorkbooks[tabId]) {
+      delete this.sheetWorkbooks[tabId];
+    }
     this.persistOpenTabs();
     this.cdr.markForCheck();
   }
@@ -2610,11 +3348,15 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     try {
       const slug = this.getActiveProjectSlug();
       if (this.activeSheetId) {
-        localStorage.setItem(`sutram_studio_last_active_tab_${slug}`, this.activeSheetId);
+        const activeTabObj = this.sheetTabs.find(t => t.id === this.activeSheetId);
+        const persistActiveId = activeTabObj?.isFilteredClone
+          ? (this.sheetTabs.find(t => !t.isFilteredClone)?.id || 'rough_1')
+          : this.activeSheetId;
+        localStorage.setItem(`sutram_studio_last_active_tab_${slug}`, persistActiveId);
       }
       if (Array.isArray(this.sheetTabs) && this.sheetTabs.length > 0) {
         const toSave = this.sheetTabs
-          .filter(t => !t.tableName?.startsWith('sys_') && !t.tableName?.startsWith('sqlite_'))
+          .filter(t => !t.isFilteredClone && !t.tableName?.startsWith('sys_') && !t.tableName?.startsWith('sqlite_'))
           .map(t => ({
             id: t.id,
             title: t.title,
@@ -2624,7 +3366,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           }));
         localStorage.setItem(`sutram_studio_open_tabs_${slug}`, JSON.stringify(toSave));
       }
-    } catch {}
+    } catch { }
   }
 
   // ── Sheet Tab Inline Renaming & Context Menu ──────────────────
@@ -2779,13 +3521,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           if (!parsed.projectSlug || parsed.projectSlug === slug) {
             raw = legacyRaw;
           }
-        } catch {}
+        } catch { }
       }
     }
     if (raw) {
       try {
         return JSON.parse(raw);
-      } catch {}
+      } catch { }
     }
     return null;
   }
@@ -2827,7 +3569,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
                     type: parsed.type || 'rough'
                   });
                 }
-              } catch {}
+              } catch { }
             }
           }
         }
@@ -3026,11 +3768,14 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   }
 
   public loadTablesList(): void {
+    if (this.enableAuth && !this.isProjectAuthenticated) {
+      return;
+    }
     const savedFavs = localStorage.getItem('sutram_studio_favorites');
     if (savedFavs) {
       try {
         this.favoriteTables = new Set(JSON.parse(savedFavs));
-      } catch {}
+      } catch { }
     } else {
       this.favoriteTables = new Set<string>();
     }
@@ -3039,8 +3784,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     if (savedFavReps) {
       try {
         this.favoriteReports = new Set(JSON.parse(savedFavReps));
-      } catch {}
+      } catch { }
     }
+    this.loadTableUsageStats();
 
     // Dynamic Reports fetching from API
     if (!this.reportsList || this.reportsList.length === 0) {
@@ -3106,7 +3852,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
               });
             }
           }
-        } catch {}
+        } catch { }
 
         // 3. Add pinned / favorite tables not already opened
         tables.forEach((t: any) => {
@@ -3128,11 +3874,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
         // Choose initial active sheet: Input table first, then project-scoped lastActive, else first table, else rough_1
         const slug = this.getActiveProjectSlug();
+        const preferredTable = this._pendingInputTable || this.table;
+        this._pendingInputTable = '';
         const lastActive = localStorage.getItem(`sutram_studio_last_active_tab_${slug}`)
           || localStorage.getItem('sutram_studio_last_active_tab');
 
-        const targetTab = (this.table && activeTabs.find(t => t.tableName === this.table))
-          ? activeTabs.find(t => t.tableName === this.table)!
+        const targetTab = (preferredTable && activeTabs.find(t => t.tableName === preferredTable))
+          ? activeTabs.find(t => t.tableName === preferredTable)!
           : (lastActive && activeTabs.find(t => t.id === lastActive || t.tableName === lastActive))
             ? activeTabs.find(t => t.id === lastActive || t.tableName === lastActive)!
             : (activeTabs.find(t => t.type === 'table') || activeTabs[0]);
@@ -3141,7 +3889,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           this.activeSheetId = targetTab.id;
           this.selectedTableName = targetTab.tableName;
           localStorage.setItem(`sutram_studio_last_active_tab_${slug}`, targetTab.tableName);
-          this.onTableSelect(targetTab.tableName, true);
+          this.onTableSelect(targetTab.tableName, true, targetTab.id);
         } else {
           this.activeSheetId = targetTab.id;
           this.selectedTableName = '';
@@ -3150,15 +3898,60 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         this.persistOpenTabs();
         this.cdr.markForCheck();
       },
-      error: (err: any) => console.error('[SutramStudio] Load tables failed:', err)
+      error: (err: any) => {
+        console.error('[SutramStudio] Load tables failed:', err);
+        this.cdr.markForCheck();
+      }
     });
   }
 
-  public onTableSelect(tableName: string, autoLoadData: boolean = true): void {
+  private loadReferencingTables(tableName: string): void {
+    if (!tableName || tableName.startsWith('sys_') || tableName.startsWith('sqlite_')) {
+      this.currentReferencingTables = [];
+      return;
+    }
+    const cached = this.refTablesCache.get(tableName);
+    if (cached) {
+      this.currentReferencingTables = cached;
+      return;
+    }
+    this.currentReferencingTables = [];
+    this.api.getReferencingTables(tableName).subscribe({
+      next: (refs) => {
+        const list = Array.isArray(refs) ? refs : [];
+        this.refTablesCache.set(tableName, list);
+        if (this.selectedTableName === tableName) {
+          this.currentReferencingTables = list;
+          this.cdr.markForCheck();
+        }
+      },
+      error: () => {
+        if (this.selectedTableName === tableName) {
+          this.currentReferencingTables = [];
+        }
+      }
+    });
+  }
+
+  public onTableSelect(tableName: string, autoLoadData: boolean = true, targetSheetId?: string): void {
     if (!tableName) return;
+    const resolvedSheetId = targetSheetId || tableName;
+    const selectKey = `${resolvedSheetId}::${tableName}::${autoLoadData ? '1' : '0'}`;
+    if (this._inFlightSelectKey === selectKey) {
+      return;
+    }
+
+    this._activeTableConfigSub?.unsubscribe();
+    this._activeDataChunkSub?.unsubscribe();
+
+    const loadToken = ++this._activeSheetLoadToken;
+    this._inFlightSelectKey = selectKey;
+
     this.selectedTableName = tableName;
-    this.activeSheetId = tableName;
+    this.activeSheetId = resolvedSheetId;
     this.state.setActiveTable(tableName);
+    this.recordTableUsage(tableName);
+    this.loadReferencingTables(tableName);
     this.persistOpenTabs();
 
     if (autoLoadData) {
@@ -3168,9 +3961,11 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     }
 
     this.isLoadingConfig = true;
+    this.cdr.markForCheck();
 
-    this.api.getTableConfig(tableName).subscribe({
+    this._activeTableConfigSub = this.api.getTableConfig(tableName).subscribe({
       next: (cfg: SutramTableConfig) => {
+        if (loadToken !== this._activeSheetLoadToken) return;
         this.state.setConfig(cfg);
         this.isLoadingConfig = false;
 
@@ -3196,30 +3991,36 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
               restoredFromLocal = true;
             }
           }
-        } catch {}
+        } catch { }
 
         // Apply any saved UI column preferences from backend sys_meta
-        this.api.getTableUiConfig(tableName).subscribe({
-          next: (uiRes) => {
+        const uiConfigPromise = firstValueFrom(this.api.getTableUiConfig(tableName))
+          .then((uiRes) => {
+            if (loadToken !== this._activeSheetLoadToken) return;
             if (uiRes && ((Array.isArray(uiRes.selected_keys) && uiRes.selected_keys.length > 0) || (Array.isArray(uiRes.columns) && uiRes.columns.length > 0))) {
               this.applySavedUiConfig(uiRes);
               try {
                 localStorage.setItem(`sutram_table_col_config_${tableName}`, JSON.stringify(uiRes));
-              } catch {}
+              } catch { }
             } else if (restoredFromLocal) {
               // Sync local preferences to backend sys_meta if backend was clean
               this.autoSaveColumnConfig();
             }
-          },
-          error: () => {}
-        });
+          })
+          .catch(() => { });
 
         // Auto-load UI reactive sutras / formulas for this table and sync temp columns
-        this.loadUiSutras(tableName, () => {
-          this.syncTempColumnsToGrid();
+        const sutrasPromise = new Promise<void>((resolve) => {
+          this.loadUiSutras(tableName, () => {
+            if (loadToken === this._activeSheetLoadToken) {
+              this.syncTempColumnsToGrid();
+            }
+            resolve();
+          });
         });
 
         // Preload all referenced FK tables and register their display configurations
+        let refPreloadPromise: Promise<any> = Promise.resolve();
         if (cfg && cfg.headers) {
           const refHeaders = cfg.headers.filter((h: any) => h.ref_table || h.type === 'ref');
           for (const h of refHeaders) {
@@ -3231,31 +4032,84 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
               });
             }
           }
-          const refTables = refHeaders
-            .map((h: any) => h.ref_table)
-            .filter(Boolean);
-          this.refCache.preloadTables(refTables);
+          const refTables = Array.from(new Set(
+            refHeaders
+              .map((h: any) => h.ref_table)
+              .filter(Boolean)
+          )) as string[];
+          if (refTables.length > 0) {
+            refPreloadPromise = Promise.allSettled(
+              refTables.map(rt => firstValueFrom(this.refCache.loadRefData(rt)))
+            );
+          }
         }
 
-        if (autoLoadData) {
-          this.loadDataChunk(tableName, 0, 100, true);
+        // Filtered Clone Sheet: auto-apply the FK filter before fetching rows
+        const activeCloneTab = this.sheetTabs.find(t => t.id === resolvedSheetId);
+        if (activeCloneTab?.isFilteredClone && activeCloneTab.cloneContext) {
+          const ctx = activeCloneTab.cloneContext;
+          const matchingCol = this.allConfigColumns.find(
+            c => c.col_name === ctx.fkCol || c.key === ctx.fkName || c.name === ctx.fkName || c.key === ctx.fkCol
+          );
+          const filterKey = matchingCol?.key || ctx.fkName || ctx.fkCol;
+          const filterDisplay = ctx.sourceDisplay || String(ctx.sourcePkVal);
+          this.state.columnFilters.set({ [filterKey]: new Set([filterDisplay]) });
+          this.state.filtersEnabled.set(true);
+          this.state.dbSearchQuery.set('');
+          this.activeFilterRawQuery = '';
+          this.state.activeSort.set(null);
+          this.updateActiveFilterBadgeCount();
         }
+
+        const dataPromise = autoLoadData
+          ? new Promise<void>((resolve) => {
+            this.loadDataChunk(tableName, 0, 100, true, () => resolve());
+          })
+          : Promise.resolve();
+
+        Promise.allSettled([uiConfigPromise, sutrasPromise, refPreloadPromise, dataPromise]).then(() => {
+          if (loadToken !== this._activeSheetLoadToken) return;
+          if (!this.isCurrentSheetReport && cfg?.headers) {
+            const currentRows = this.state.rows();
+            if (currentRows && currentRows.length > 0) {
+              this.audit.auditAll(currentRows, cfg.headers);
+              if (this.uiSutrasList && this.uiSutrasList.length > 0) {
+                currentRows.forEach((r, idx) => this.evaluateUiSutrasForRow(r, idx, true));
+              }
+              this.state.setRows([...currentRows]);
+            }
+          }
+          this._inFlightSelectKey = '';
+          this.cdr.markForCheck();
+          this.cdr.detectChanges();
+        });
 
         this.cdr.markForCheck();
       },
       error: (err: any) => {
+        if (loadToken !== this._activeSheetLoadToken) return;
         this.isLoadingConfig = false;
+        this._inFlightSelectKey = '';
         console.error('[SutramStudio] Load config failed:', err);
         this.cdr.markForCheck();
       }
     });
   }
 
+  private cloneColumnFilters(cf: Record<string, Set<any>> | undefined | null): Record<string, Set<any>> {
+    const copy: Record<string, Set<any>> = {};
+    if (!cf) return copy;
+    for (const [k, s] of Object.entries(cf)) {
+      copy[k] = new Set(s instanceof Set ? Array.from(s) : (Array.isArray(s) ? s : []));
+    }
+    return copy;
+  }
+
   public switchSheet(tabId: string): void {
     if (this.activeSheetId === tabId) {
       const curTab = this.sheetTabs.find(t => t.id === tabId);
       if (curTab?.type === 'table' && curTab.tableName && (this.state.rows().length === 0 || !this.state.config() || this.selectedTableName !== curTab.tableName)) {
-        this.onTableSelect(curTab.tableName, true);
+        this.onTableSelect(curTab.tableName, true, tabId);
       }
       return;
     }
@@ -3274,7 +4128,14 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         inSheetTool: this.activeInSheetTool,
         frozenColKeys: [...this.frozenColKeys],
         isHeaderFrozen: this.isHeaderFrozen,
-        originalSchemaOrder: new Map(this.originalSchemaOrder)
+        originalSchemaOrder: new Map(this.originalSchemaOrder),
+        columnFilters: this.cloneColumnFilters(this.state.columnFilters()),
+        filtersEnabled: this.state.filtersEnabled(),
+        dbSearchQuery: this.state.dbSearchQuery(),
+        activeFilterRawQuery: this.activeFilterRawQuery,
+        activeFilterCriteriaCount: this.activeFilterCriteriaCount,
+        activeSort: this.state.activeSort() ? { ...this.state.activeSort()! } : null,
+        referencingTables: [...this.currentReferencingTables]
       };
     }
 
@@ -3339,8 +4200,16 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           this.initBlankRoughSheet();
         }
       }
+      this.currentReferencingTables = [];
+      this.state.columnFilters.set(this.cloneColumnFilters(saved?.columnFilters));
+      this.state.dbSearchQuery.set(saved?.dbSearchQuery || '');
+      this.activeFilterRawQuery = saved?.activeFilterRawQuery || '';
+      this.activeFilterCriteriaCount = saved?.activeFilterCriteriaCount || 0;
+      this.state.activeSort.set(saved?.activeSort ? { ...saved.activeSort } : null);
       this.state.totalDbRecords.set(0);
       this.loadedDbRecordCount = 0;
+      this._activeSheetLoadToken++;
+      this._inFlightSelectKey = '';
       this.gridComponent?.resetScroll();
       this.cdr.markForCheck();
     } else {
@@ -3353,6 +4222,8 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       const saved = this.sheetWorkbooks[tabId];
       if (saved && saved.rows && saved.rows.length > 0) {
         // Instant in-memory restoration for previously visited sheets!
+        this._activeSheetLoadToken++;
+        this._inFlightSelectKey = '';
         this.selectedTableName = targetTable;
         this.state.setActiveTable(targetTable);
         if (saved.config) {
@@ -3369,6 +4240,18 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           this.reorderColumnsForFreeze();
           this.gridComponent?.recalculateFrozenColumns();
         }
+        this.state.columnFilters.set(this.cloneColumnFilters(saved.columnFilters));
+        this.state.filtersEnabled.set(saved.filtersEnabled ?? (Object.keys(saved.columnFilters || {}).length > 0));
+        this.state.dbSearchQuery.set(saved.dbSearchQuery || '');
+        this.activeFilterRawQuery = saved.activeFilterRawQuery || '';
+        this.activeFilterCriteriaCount = saved.activeFilterCriteriaCount || 0;
+        this.state.activeSort.set(saved.activeSort ? { ...saved.activeSort } : null);
+        this.updateActiveFilterBadgeCount();
+        if (saved.referencingTables && saved.referencingTables.length > 0) {
+          this.currentReferencingTables = [...saved.referencingTables];
+        } else {
+          this.loadReferencingTables(targetTable);
+        }
         this.state.setRows(saved.rows);
         this.state.deletedRowIds.set(saved.deletedRowIds || []);
         this.state.deletedRowsQueue.set(saved.deletedRowsQueue || []);
@@ -3380,12 +4263,18 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         }
         this.gridComponent?.resetScroll();
       } else {
-        // First visit: reset freeze state for new table
+        // First visit: reset freeze & filter state for clean load
+        this.state.columnFilters.set({});
+        this.state.dbSearchQuery.set('');
+        this.activeFilterRawQuery = '';
+        this.activeFilterCriteriaCount = 0;
+        this.state.activeSort.set(null);
+        this.updateActiveFilterBadgeCount();
         this.frozenColKeys = [];
         this.isHeaderFrozen = true;
         this.originalSchemaOrder.clear();
         this.gridComponent?.resetScroll();
-        this.onTableSelect(targetTable, true);
+        this.onTableSelect(targetTable, true, tabId);
       }
     }
     this.persistOpenTabs();
@@ -3416,17 +4305,17 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     const colsToPopulate: any[] = this.allConfigColumns.length > 0
       ? this.allConfigColumns
       : (cfg.headers || []).map((h: any) => ({
-          key: h.col_name || h.name,
-          name: h.name,
-          short_name: h.name,
-          col_name: h.col_name,
-          type: h.type || 'string',
-          ref_table: h.ref_table,
-          ref_as: h.ref_as || h.ref_table,
-          is_fk_main: !!h.ref_table,
-          is_fk_subcol: false,
-          is_fk_raw: false
-        }));
+        key: h.col_name || h.name,
+        name: h.name,
+        short_name: h.name,
+        col_name: h.col_name,
+        type: h.type || 'string',
+        ref_table: h.ref_table,
+        ref_as: h.ref_as || h.ref_table,
+        is_fk_main: !!h.ref_table,
+        is_fk_subcol: false,
+        is_fk_raw: false
+      }));
 
     colsToPopulate.forEach((col: any) => {
       let rawVal: any;
@@ -3564,9 +4453,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     const colsToPopulate: any[] = this.allConfigColumns.length > 0
       ? this.allConfigColumns
       : (cfg.headers || []).map((h: any) => ({
-          key: h.col_name || h.name,
-          name: h.name
-        }));
+        key: h.col_name || h.name,
+        name: h.name
+      }));
 
     colsToPopulate.forEach((col: any) => {
       const cellKey = col.key || col.name;
@@ -3615,6 +4504,8 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   private buildApiFilters(): Record<string, any> {
     const columnFilters = this.state.columnFilters();
     const apiFilters: Record<string, any> = {};
+    const activeTab = this.sheetTabs.find(t => t.id === this.activeSheetId);
+    const cloneCtx = activeTab?.isFilteredClone ? activeTab.cloneContext : undefined;
 
     for (const [colKey, valSet] of Object.entries(columnFilters)) {
       if (valSet && (valSet as Set<any>).size > 0) {
@@ -3630,8 +4521,16 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           apiFilters[dbKey] = rawVals.map(val => {
             if (val === '__BLANK__') return '__BLANK__';
             const match = options.find(o => o.display === val || String(o.id) === String(val));
-            return match ? match.id : val;
+            if (match) return match.id;
+            if (cloneCtx && (dbKey === cloneCtx.fkCol || colKey === cloneCtx.fkName || colKey === cloneCtx.fkCol) && val === cloneCtx.sourceDisplay) {
+              return cloneCtx.sourcePkVal;
+            }
+            return val;
           });
+        } else if (cloneCtx && (dbKey === cloneCtx.fkCol || colKey === cloneCtx.fkName || colKey === cloneCtx.fkCol)) {
+          apiFilters[cloneCtx.fkCol] = rawVals.map(val =>
+            val === cloneCtx.sourceDisplay ? cloneCtx.sourcePkVal : val
+          );
         } else {
           apiFilters[dbKey] = rawVals;
         }
@@ -3648,13 +4547,21 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     tableName: string,
     offset: number = 0,
     limit: number = 100,
-    isReset: boolean = true
+    isReset: boolean = true,
+    onDone?: () => void
   ): void {
     const cfg = this.state.config();
-    if (!cfg || !tableName) return;
+    if (!cfg || !tableName) {
+      if (onDone) onDone();
+      return;
+    }
 
-    if (this.state.isLoadingDb() && !isReset) return;
+    if (this.state.isLoadingDb() && !isReset) {
+      if (onDone) onDone();
+      return;
+    }
     this.state.isLoadingDb.set(true);
+    const requestSheetId = this.activeSheetId;
 
     const activeSort = this.state.activeSort();
     const columnFilters = this.state.columnFilters();
@@ -3676,7 +4583,11 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     // Serialize column filters for backend API (resolving FK display values if needed)
     const apiFilters = this.buildApiFilters();
 
-    this.api.getTableDataChunk(tableName, {
+    if (isReset) {
+      this._activeDataChunkSub?.unsubscribe();
+    }
+
+    const sub = this.api.getTableDataChunk(tableName, {
       limit,
       offset,
       search: searchQuery || undefined,
@@ -3729,14 +4640,21 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           combined.forEach((r, idx) => this.evaluateUiSutrasForRow(r, idx, true));
         }
 
-        this.state.setRows(combined);
-
-        const tab = this.sheetTabs.find((t: any) => t.id === tableName);
+        const tab = this.sheetTabs.find((t: any) => t.id === requestSheetId)
+          || this.sheetTabs.find((t: any) => !t.isFilteredClone && t.id === tableName);
         if (tab) {
           tab.isLoaded = true;
           tab.recordCount = res.total !== undefined ? res.total : this.loadedDbRecordCount;
         }
 
+        if (this.activeSheetId === requestSheetId) {
+          this.state.setRows(combined);
+        } else if (this.sheetWorkbooks[requestSheetId]) {
+          this.sheetWorkbooks[requestSheetId].rows = combined;
+          this.sheetWorkbooks[requestSheetId].totalDbRecords = res.total;
+        }
+
+        if (onDone) onDone();
         this.cdr.detectChanges();
       },
       error: (err: any) => {
@@ -3759,9 +4677,13 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           const blank = this.ensureTrailingBlankRow([], cfg);
           this.state.setRows(blank);
         }
+        if (onDone) onDone();
         this.cdr.detectChanges();
       }
     });
+    if (isReset) {
+      this._activeDataChunkSub = sub;
+    }
   }
 
   /**
@@ -3781,11 +4703,15 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
    */
   public onDbSearchInput(query: string): void {
     this.state.dbSearchQuery.set(query);
+    this.activeFilterRawQuery = query;
+    this.updateActiveFilterBadgeCount();
     this.searchSubject.next(query);
   }
 
   public clearDbSearch(): void {
     this.state.dbSearchQuery.set('');
+    this.activeFilterRawQuery = '';
+    this.updateActiveFilterBadgeCount();
     this.searchSubject.next('');
     if (this.selectedTableName) {
       this.loadDataChunk(this.selectedTableName, 0, 100, true);
@@ -3898,15 +4824,29 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
    */
   public clearAllFilters(): void {
     this.state.clearAllColumnFilters();
+    this.updateActiveFilterBadgeCount();
     if (this.selectedTableName) {
       this.loadDataChunk(this.selectedTableName, 0, 100, true);
     }
   }
 
   public onGridFilterChanged(): void {
+    this.updateActiveFilterBadgeCount();
     if (this.selectedTableName) {
       this.loadDataChunk(this.selectedTableName, 0, 100, true);
     }
+  }
+
+  public updateActiveFilterBadgeCount(): void {
+    const colFilters = this.state.columnFilters() || {};
+    const activeColKeys = Object.keys(colFilters).filter(k => {
+      const s = colFilters[k];
+      return s && (s as Set<any>).size > 0;
+    });
+    const q = String(this.activeFilterRawQuery || '').trim();
+    const directiveMatches = q ? (q.match(/@[a-zA-Z0-9_,]+/g) || []).length : 0;
+    const hasFreeform = q && directiveMatches === 0 ? 1 : 0;
+    this.activeFilterCriteriaCount = activeColKeys.length + directiveMatches + hasFreeform;
   }
 
   public onGridSortChanged(): void {
@@ -4211,7 +5151,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     const targetTable = event.targetTable;
     if (!targetTable) return;
 
-    let foundTab = this.sheetTabs.find(t => t.id === targetTable || t.tableName === targetTable);
+    let foundTab = this.sheetTabs.find(t => !t.isFilteredClone && (t.id === targetTable || t.tableName === targetTable));
     if (!foundTab) {
       const tableInfo = this.tablesList.find(t => t.table === targetTable);
       foundTab = {
@@ -4405,9 +5345,15 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           this.state.totalDbRecords.update((n: number) => Math.max(0, n - delCount));
           this.state.clearDeletedRowIds();
         } catch (delErr: any) {
+          const errMsg = delErr?.error?.error || delErr?.error?.message || delErr?.message || 'Delete failed';
           progress.rejected += deletedIds.length;
-          this.syncToast = { ...this.syncToast, failed: this.syncToast.failed + deletedIds.length };
-          this.rejectedRowsDuringImport.push({ _id: deletedIds.join(', '), _error: delErr?.message || 'Delete failed' });
+          this.syncToast = {
+            ...this.syncToast,
+            failed: this.syncToast.failed + deletedIds.length,
+            errors: [...(this.syncToast.errors || []), errMsg]
+          };
+          this.rejectedRowsDuringImport.push({ _id: deletedIds.join(', '), _error: errMsg });
+          alert(errMsg);
           // Deletion failed: restore deleted rows back to normal in grid and clear delete queue
           const queue = this.state.deletedRowsQueue();
           if (queue.length > 0) {
@@ -4465,11 +5411,18 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
           payload[h.col_name] = val;
         });
 
-        const rowId = (r as any)._id || r._rawOriginal?._id || r._rawOriginal?.id;
-        const isUpdate = !r.isNew && !!rowId;
+        const pkHeader = (cfg.headers || []).find((h: any) => h.is_pk || h.pk);
+        const pkCol = pkHeader ? (pkHeader.col_name || pkHeader.name) : null;
+        const rowId = (pkCol && r.cells?.[pkCol]?.value !== undefined && r.cells[pkCol].value !== null && r.cells[pkCol].value !== '')
+          ? r.cells[pkCol].value
+          : ((r as any)._id || (r as any).id || r._rawOriginal?._id || r._rawOriginal?.id || r.cells?.['_id']?.value || r.cells?.['id']?.value);
+        const isUpdate = !r.isNew && (rowId !== undefined && rowId !== null && rowId !== '');
         if (isUpdate) {
+          if (pkCol) payload[pkCol] = rowId;
           payload._id = rowId;
+          payload.id = rowId;
         } else {
+          if (pkCol) delete payload[pkCol];
           delete payload._id;
           delete payload.id;
         }
@@ -4486,11 +5439,18 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
             progress.inserted++;
             syncedRowNums.push(r.rowNum);
             const anyRes = res as any;
-            const newInsertedId = anyRes?.newData?._id || anyRes?.data?._id || (typeof anyRes?.newData === 'number' ? anyRes.newData : null);
+            const newInsertedId = anyRes?.newData?._id || anyRes?.newData?.id || (pkCol && anyRes?.newData?.[pkCol]) || anyRes?.data?._id || anyRes?.data?.id || (typeof anyRes?.newData === 'number' ? anyRes.newData : null);
             if (newInsertedId) {
               (r as any)._id = newInsertedId;
-              if (r._rawOriginal) r._rawOriginal._id = newInsertedId;
+              (r as any).id = newInsertedId;
+              if (r._rawOriginal) {
+                r._rawOriginal._id = newInsertedId;
+                r._rawOriginal.id = newInsertedId;
+                if (pkCol) r._rawOriginal[pkCol] = newInsertedId;
+              }
               if (r.cells && r.cells['_id']) r.cells['_id'].value = newInsertedId;
+              if (r.cells && r.cells['id']) r.cells['id'].value = newInsertedId;
+              if (pkCol && r.cells && r.cells[pkCol]) r.cells[pkCol].value = newInsertedId;
               syncedRowNums.push(newInsertedId);
             }
             if (rowId) syncedRowNums.push(rowId);
@@ -4615,6 +5575,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     if (this.tabContextMenu.visible) {
       this.closeTabContextMenu();
     }
+    if (this.tableActionMenu.visible) {
+      this.closeTableActionMenu();
+    }
   }
 
   @HostListener('document:keydown', ['$event'])
@@ -4628,6 +5591,17 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         this.closeTabContextMenu();
         return;
       }
+      if (this.tableActionMenu.visible) {
+        this.closeTableActionMenu();
+        return;
+      }
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openOmniSearch();
+      return;
     }
 
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') {
@@ -4732,7 +5706,11 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  public toggleInSheetTool(tool: 'ui_sutras' | 'db_triggers' | 'reminders'): void {
+  public toggleInSheetTool(tool: 'ui_sutras' | 'db_triggers' | 'reminders' | 'filter_wizard'): void {
+    if (tool === 'filter_wizard') {
+      this.openFilterWizard();
+      return;
+    }
     if (this.activeInSheetTool === tool) {
       this.closeInSheetWorkbench();
       return;
@@ -4770,6 +5748,117 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     } else if (tool === 'reminders') {
       this.loadReminderRules();
     }
+    this.cdr.markForCheck();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // UNIVERSAL OMNI-SEARCH & FILTER WIZARD CONTROLS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  public openOmniSearch(): void {
+    this.showOmniSearchModal = true;
+    this.cdr.markForCheck();
+  }
+
+  public openDefaultFiltersModal(): void {
+    this.showDefaultFilterModal = true;
+    this.cdr.markForCheck();
+  }
+
+  public openFilterWizard(): void {
+    this.showFilterWizardModal = true;
+    this.cdr.markForCheck();
+  }
+
+  public closeFilterWizard(): void {
+    this.showFilterWizardModal = false;
+    this.cdr.markForCheck();
+  }
+
+  public onOmniSearchResultSelected(event: { table: string; row: any; pk_val?: any; query?: string }): void {
+    if (!event || !event.table) return;
+    if (event.query) {
+      this.state.dbSearchQuery.set(event.query);
+      this.activeFilterRawQuery = event.query;
+      this.state.columnFilters.set({});
+    }
+    this.openTableInSheet(event.table);
+    if (event.query) {
+      setTimeout(() => {
+        this.loadDataChunk(event.table, 0, 100, true);
+        this.cdr.markForCheck();
+      }, 100);
+    }
+    this.cdr.markForCheck();
+  }
+
+  public onApplyFilterWizard(event: { criteria: any[]; rawQuery: string; searchQuery?: string }): void {
+    const nextColFilters: { [colKey: string]: Set<any> } = {};
+    const criteriaList = Array.isArray(event?.criteria) ? event.criteria : [];
+
+    for (const rule of criteriaList) {
+      if (!rule || !rule.column) continue;
+
+      if (rule.type === 'reference' && Array.isArray(rule.selectedValues) && rule.selectedValues.length > 0) {
+        const displaySet = new Set<any>();
+        const colMeta = this.allConfigColumns.find(c => c.name === rule.column || c.key === rule.column || c.col_name === rule.column);
+        const refTable = rule.refTable || colMeta?.ref_table;
+
+        for (const idVal of rule.selectedValues) {
+          const idStr = String(idVal).trim();
+          if (!idStr) continue;
+
+          // Match exact display string used by Grid Column Filter (SutramRefCacheService)
+          const optMatch = Array.isArray(rule.options)
+            ? rule.options.find((o: any) => String(o.value) === idStr)
+            : null;
+          let displayStr = optMatch?.display;
+
+          if (!displayStr && refTable) {
+            const refMatch = this.refCache.findRefMatch(refTable, idVal);
+            if (refMatch.found && refMatch.display) {
+              displayStr = refMatch.display;
+            }
+          }
+
+          displaySet.add(displayStr || idStr);
+        }
+
+        if (displaySet.size > 0) {
+          nextColFilters[rule.column] = displaySet;
+        }
+      } else if (rule.operator === 'in' && Array.isArray(rule.selectedValues) && rule.selectedValues.length > 0) {
+        nextColFilters[rule.column] = new Set(rule.selectedValues.map((v: any) => String(v)));
+      } else if (rule.type === 'text' && rule.operator === 'exact' && rule.value !== null && rule.value !== undefined && String(rule.value).trim() !== '') {
+        nextColFilters[rule.column] = new Set([String(rule.value).trim()]);
+      }
+    }
+
+    this.state.columnFilters.set(nextColFilters);
+    if (Object.keys(nextColFilters).length > 0 && !this.state.filtersEnabled()) {
+      this.state.filtersEnabled.set(true);
+    }
+
+    const effectiveSearch = event?.searchQuery !== undefined ? event.searchQuery : (event?.rawQuery || '');
+    this.activeFilterRawQuery = effectiveSearch;
+    this.state.dbSearchQuery.set(effectiveSearch);
+    this.updateActiveFilterBadgeCount();
+
+    this.loadDataChunk(this.currentActiveTableName, 0, 100, true);
+    this.cdr.markForCheck();
+  }
+
+  public onClearFilterWizard(): void {
+    this.state.clearAllColumnFilters();
+    this.activeFilterCriteriaCount = 0;
+    this.activeFilterRawQuery = '';
+    this.state.dbSearchQuery.set('');
+    this.loadDataChunk(this.currentActiveTableName, 0, 100, true);
+    this.cdr.markForCheck();
+  }
+
+  public onSuperiorFiltersChanged(): void {
+    this.loadDataChunk(this.currentActiveTableName, 0, 100, true);
     this.cdr.markForCheck();
   }
 
@@ -4872,23 +5961,23 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     // Derive column keys and bilingual headers
     const allConfigCols: StudioConfigColumn[] = columns && columns.length > 0
       ? columns.map((c: any, idx: number) => ({
-          key: c.key || c.header_text || `col_${idx}`,
-          name: c.header_text || c.name || c.key,
-          short_name: c.header_text || c.name || c.key,
-          col_name: c.key || c.col_name || `col_${idx}`,
-          type: c.type || 'string',
-          visible: true,
-          display_order: idx + 1
-        }))
+        key: c.key || c.header_text || `col_${idx}`,
+        name: c.header_text || c.name || c.key,
+        short_name: c.header_text || c.name || c.key,
+        col_name: c.key || c.col_name || `col_${idx}`,
+        type: c.type || 'string',
+        visible: true,
+        display_order: idx + 1
+      }))
       : colKeys.map((k, idx) => ({
-          key: k,
-          name: k,
-          short_name: k,
-          col_name: k,
-          type: 'string',
-          visible: true,
-          display_order: idx + 1
-        }));
+        key: k,
+        name: k,
+        short_name: k,
+        col_name: k,
+        type: 'string',
+        visible: true,
+        display_order: idx + 1
+      }));
 
     const mockHeaders = allConfigCols.map(c => ({
       name: c.name,
@@ -4960,7 +6049,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     let fieldMap = {};
     try {
       fieldMap = JSON.parse(def.field_map_str || '{}');
-    } catch {}
+    } catch { }
 
     const payload = {
       trigger_name: def.trigger_name,
@@ -5001,6 +6090,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
   }
 
   public checkActiveReminders(autoOpenPopup: boolean = true): void {
+    if (this.enableAuth && !this.isProjectAuthenticated) {
+      return;
+    }
     this.api.getActiveReminders().subscribe({
       next: (alerts: any[]) => {
         this.activeAlerts = Array.isArray(alerts) ? alerts : [];
@@ -5097,9 +6189,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         if (this.reminderResultsSearch && this.reminderResultsSearch.trim()) {
           const q = this.reminderResultsSearch.toLowerCase();
           const match = item.rule_name.toLowerCase().includes(q) ||
-                        item.item_name.toLowerCase().includes(q) ||
-                        item.details.toLowerCase().includes(q) ||
-                        (item.action_table && item.action_table.toLowerCase().includes(q));
+            item.item_name.toLowerCase().includes(q) ||
+            item.details.toLowerCase().includes(q) ||
+            (item.action_table && item.action_table.toLowerCase().includes(q));
           if (!match) continue;
         }
 
@@ -5266,13 +6358,35 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
 
   // ── Feature 3: Author Role Rights & Permissions ───────────────
   public loadCurrentUserRights(userId?: any): void {
-    const u = userId || this.currentUser?.username;
-    if (!u) return;
-    this.api.getUserRights(u).subscribe({
-      next: (rights: any[]) => {
+    if (this.enableAuth && !this.isProjectAuthenticated) return;
+    if (userId && this.isAdmin) {
+      this.api.getUserRights(userId).subscribe({
+        next: (rights: any[]) => {
+          this.currentUserRightsMap.clear();
+          if (Array.isArray(rights)) {
+            rights.forEach(r => {
+              this.currentUserRightsMap.set(r.table_name, {
+                can_view: r.can_view !== 0 && r.can_view !== false,
+                can_edit: r.can_edit !== 0 && r.can_edit !== false,
+                can_delete: r.can_delete !== 0 && r.can_delete !== false,
+                can_unmask: r.can_unmask !== 0 && r.can_unmask !== false
+              });
+            });
+          }
+          this.applyUserRightsToCurrentView();
+          this.cdr.markForCheck();
+        },
+        error: (err) => console.warn('[SutramStudio] Error loading user rights:', err)
+      });
+      return;
+    }
+
+    this.api.getMe().subscribe({
+      next: (res: any) => {
+        const rights = res?.result?.rights || [];
         this.currentUserRightsMap.clear();
         if (Array.isArray(rights)) {
-          rights.forEach(r => {
+          rights.forEach((r: any) => {
             this.currentUserRightsMap.set(r.table_name, {
               can_view: r.can_view !== 0 && r.can_view !== false,
               can_edit: r.can_edit !== 0 && r.can_edit !== false,
@@ -5284,7 +6398,7 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
         this.applyUserRightsToCurrentView();
         this.cdr.markForCheck();
       },
-      error: (err) => console.warn('[SutramStudio] Error loading user rights:', err)
+      error: (err) => console.warn('[SutramStudio] Error loading session user rights:', err)
     });
   }
 
@@ -5402,6 +6516,21 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
       next: (res: any) => {
         this.unmaskDialogState.isSubmitting = false;
         if (res?.success) {
+          if (res.unmaskToken) {
+            const slug = this.getResolvedProjectSlug();
+            if (slug) {
+              try {
+                const rawUnmask = sessionStorage.getItem('sutram_project_unmask_tokens');
+                const map = rawUnmask ? JSON.parse(rawUnmask) : {};
+                const arr: string[] = Array.isArray(map[slug]) ? map[slug] : [];
+                if (!arr.includes(res.unmaskToken)) {
+                  arr.push(res.unmaskToken);
+                  map[slug] = arr;
+                  sessionStorage.setItem('sutram_project_unmask_tokens', JSON.stringify(map));
+                }
+              } catch { }
+            }
+          }
           if (this.unmaskDialogState.targetType === 'cell' && this.unmaskDialogState.rowIdx !== undefined) {
             const cellKey = `${this.unmaskDialogState.rowIdx}_${payload.column}`;
             this.unmaskedCellsSet.add(cellKey);
@@ -5410,6 +6539,9 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
             }
           } else {
             this.unmaskedColumnsSet.add(payload.column);
+          }
+          if (this.selectedTableName) {
+            this.loadTableDataFromDb();
           }
           this.unmaskDialogState.visible = false;
           this.cdr.markForCheck();
@@ -5440,15 +6572,15 @@ export class SutramExcelStudioComponent implements OnInit, OnDestroy {
     const t = (col.type || col.field_type || col.col_type || '').toLowerCase();
     const k = (col.key || col.name || col.col_name || '').toLowerCase();
     return t === 'password' ||
-           k === 'password' ||
-           k.endsWith('_password') ||
-           k.includes('password') ||
-           k === 'pwd' ||
-           k.endsWith('_pwd') ||
-           k === 'pin' ||
-           k.endsWith('_pin') ||
-           k === 'secret' ||
-           k === 'secret_hash';
+      k === 'password' ||
+      k.endsWith('_password') ||
+      k.includes('password') ||
+      k === 'pwd' ||
+      k.endsWith('_pwd') ||
+      k === 'pin' ||
+      k.endsWith('_pin') ||
+      k === 'secret' ||
+      k === 'secret_hash';
   }
 
   public get isCurrentColumnUnmasked(): boolean {

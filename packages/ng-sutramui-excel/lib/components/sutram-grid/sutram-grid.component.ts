@@ -102,9 +102,27 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
   @Output() requestMaskCell = new EventEmitter<{ rowIdx: number; colKey: string }>();
   @Output() hideColumn = new EventEmitter<string>();
   @Output() cycleFormat = new EventEmitter<{ col: any; type: 'text' | 'number' }>();
+  @Input() public referencingTables: Array<{
+    table: string;
+    display_name: string;
+    fkCol: string;
+    fkName: string;
+    fkLabel: string;
+    refCol: string;
+    hasMultipleFks?: boolean;
+  }> = [];
+
   @Output() columnFreezeChange = new EventEmitter<{ colKey: string; action: 'freeze' | 'unfreeze' | 'unfreeze_all' | 'freeze_to_here' }>();
   @Output() headerFreezeChange = new EventEmitter<boolean>();
   @Output() columnFormatSelected = new EventEmitter<{ col: any; colKey: string; format: string }>();
+  @Output() openReferenceClone = new EventEmitter<{
+    table: string;
+    display_name: string;
+    fkCol: string;
+    fkName: string;
+    sourcePkVal: any;
+    sourceDisplay: string;
+  }>();
 
   // ── Supporting Date & Number Format Definitions ──────────────
   public dateFormatOptions = [
@@ -123,7 +141,7 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
     { label: 'डिफ़ॉल्ट संख्या (Default Number)', value: '', preview: 'Raw Number' }
   ];
 
-  public activeSubmenu: 'format' | null = null;
+  public activeSubmenu: 'format' | 'references' | null = null;
   public submenuFlipLeft: boolean = false;
 
   // ── Inline Cell Editing State ────────────────────────────────
@@ -679,6 +697,32 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
     }
 
     this.cdr.markForCheck();
+  }
+
+  public openDatePickerFromSelectedCell(
+    rowIdx: number,
+    colKey: string,
+    row: SutramRow,
+    event: MouseEvent
+  ): void {
+    event.stopPropagation();
+    event.preventDefault();
+    this.startCellEdit(rowIdx, colKey, row, event);
+    setTimeout(() => {
+      const inputEl = this.el.nativeElement.querySelector('.raw-cell-editor.date-editor') as HTMLInputElement | null;
+      if (inputEl) {
+        inputEl.focus();
+        try {
+          if (typeof (inputEl as any).showPicker === 'function') {
+            (inputEl as any).showPicker();
+          } else {
+            inputEl.click();
+          }
+        } catch {
+          try { inputEl.click(); } catch {}
+        }
+      }
+    }, 25);
   }
 
   public onEditorInput(val: string, col: SutramHeaderConfig, row: SutramRow): void {
@@ -2125,8 +2169,8 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
     this.cdr.markForCheck();
   }
 
-  // ── Submenu & Format Selection Methods ────────────────────────
-  public openSubmenu(name: 'format', event?: MouseEvent): void {
+  // ── Submenu, References & Format Selection Methods ────────────
+  public openSubmenu(name: 'format' | 'references', event?: MouseEvent): void {
     this.activeSubmenu = name;
     if (event) {
       this.submenuFlipLeft = (event.clientX + 480 > window.innerWidth);
@@ -2137,6 +2181,63 @@ export class SutramGridComponent implements OnChanges, AfterViewInit, OnDestroy 
   public closeSubmenu(): void {
     this.activeSubmenu = null;
     this.cdr.markForCheck();
+  }
+
+  public getRowPkValue(row: SutramRow | null | undefined, refCol: string = '_id'): any {
+    if (!row) return null;
+    const raw = (row as any)._rawOriginal;
+    if (raw) {
+      if (raw[refCol] !== undefined && raw[refCol] !== null && raw[refCol] !== '') return raw[refCol];
+      if (raw._id !== undefined && raw._id !== null && raw._id !== '') return raw._id;
+      if (raw.id !== undefined && raw.id !== null && raw.id !== '') return raw.id;
+    }
+    const cellVal = row.cells?.[refCol]?.value ?? row.cells?.['_id']?.value ?? row.cells?.['id']?.value;
+    return cellVal !== undefined && cellVal !== null && String(cellVal).trim() !== '' ? cellVal : null;
+  }
+
+  public hasSavedRowPk(row: SutramRow | null | undefined): boolean {
+    if (!row || row.isNew) return false;
+    return this.getRowPkValue(row) !== null;
+  }
+
+  public getRowDisplayLabel(row: SutramRow | null | undefined): string {
+    if (!row) return '';
+    const activeTbl = this.state.activeTable();
+    const raw = (row as any)._rawOriginal;
+    if (activeTbl && raw) {
+      const formatted = this.refCache.formatOption(activeTbl, raw);
+      if (formatted && formatted.display) return formatted.display;
+    }
+    for (const h of (this.headers || [])) {
+      const key = (h as any).key || h.name;
+      if (!key || key === '_id' || key === 'id' || h.type === 'password') continue;
+      const val = String(row.cells?.[key]?.value ?? '').trim();
+      if (val) return val;
+    }
+    return '';
+  }
+
+  public onSelectReferenceTarget(
+    ref: { table: string; display_name: string; fkCol: string; fkName: string; refCol: string },
+    event: MouseEvent
+  ): void {
+    event.stopPropagation();
+    const row = this.contextMenuState.row || (this.contextMenuState.rowIdx >= 0 ? this.rows[this.contextMenuState.rowIdx] : null);
+    this.closeContextMenu();
+    if (!row) return;
+
+    const pkVal = this.getRowPkValue(row, ref.refCol || '_id');
+    if (pkVal === null || pkVal === undefined || String(pkVal).trim() === '') return;
+
+    const displayLabel = this.getRowDisplayLabel(row) || String(pkVal);
+    this.openReferenceClone.emit({
+      table: ref.table,
+      display_name: ref.display_name,
+      fkCol: ref.fkCol,
+      fkName: ref.fkName,
+      sourcePkVal: pkVal,
+      sourceDisplay: displayLabel
+    });
   }
 
   public selectColumnFormat(col: any, formatValue: string, event: MouseEvent): void {

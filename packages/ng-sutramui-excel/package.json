@@ -2,7 +2,7 @@
   "name": "ng-sutramui-excel",
   "version": "1.0.0-beta.1",
   "description": "Enterprise PrimeNG-powered Excel Studio UI component library for Sutram Eco-System. Schema-driven, FK matching, live in-cell correction, fuzzy header scanning, and dictionary memory.",
-  "main": "src/index.ts",
+  "main": "index.ts",
   "scripts": {
     "build:studio": "node build-studio.js"
   },

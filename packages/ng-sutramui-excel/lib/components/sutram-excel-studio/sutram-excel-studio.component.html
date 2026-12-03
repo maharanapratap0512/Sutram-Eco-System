@@ -1,5 +1,6 @@
 <!-- sutram-excel-studio.component.html -->
 <div class="sutram-excel-container" [class.dark-mode]="isDarkMode">
+  <ng-container *ngIf="!enableAuth || isProjectAuthenticated; else projectLockScreen">
 
   <!-- 1. TOP EXCEL-STYLE RIBBON HEADER (Few cm area) -->
   <header class="studio-header">
@@ -14,39 +15,44 @@
           </div>
         </div>
 
-        <!-- Excel Ribbon Tabs: Home, Tables, Reports -->
-        <nav class="ribbon-tabs-nav">
-          <button type="button"
-                  class="ribbon-tab-btn"
-                  [class.active]="activeTopTab === 'home'"
-                  (click)="setTopTab('home')">
-            <i class="pi pi-home"></i>
-            <span>Home</span>
-          </button>
-          <button type="button"
-                  class="ribbon-tab-btn"
-                  [class.active]="activeTopTab === 'tables'"
-                  (click)="setTopTab('tables')">
-            <i class="pi pi-database"></i>
-            <span>Tables</span>
-            <span class="ribbon-badge">{{ tablesList.length }}</span>
-          </button>
-          <button type="button"
-                  class="ribbon-tab-btn"
-                  [class.active]="activeTopTab === 'reports'"
-                  (click)="setTopTab('reports')">
-            <i class="pi pi-chart-bar"></i>
-            <span>Reports</span>
-            <span class="ribbon-badge">{{ reportsList.length }}</span>
-          </button>
-          <button type="button"
-                  class="ribbon-tab-btn"
-                  [class.active]="activeTopTab === 'settings'"
-                  (click)="setTopTab('settings')">
-            <i class="pi pi-cog"></i>
-            <span>Settings</span>
-          </button>
-        </nav>
+        <!-- Split-Button Ribbon Tabs with Quick-Access Menus -->
+        <studio-ribbon-menus
+          [activeTopTab]="activeTopTab"
+          [isRibbonCollapsed]="isRibbonCollapsed"
+          [permittedTablesCount]="permittedTablesCount"
+          [reportsCount]="reportsList.length"
+          [tables]="orderedTablesForOmni"
+          [reports]="reportsList"
+          [openTableNames]="openTableNamesSet"
+          [openReportIds]="openReportIdsSet"
+          [favoriteTables]="favoriteTables"
+          [favoriteReports]="favoriteReports"
+          [isAdmin]="isAdmin"
+          [canUseOcr]="canUseOcr"
+          [isCurrentSheetRough]="isCurrentSheetRough"
+          [isCurrentSheetTable]="isCurrentSheetTable"
+          [currentActiveSheetTitle]="currentActiveSheetTitle"
+          [visibleHeadersCount]="visibleHeadersCount"
+          [isBoldActive]="isBoldActive"
+          [textAlign]="textAlign"
+          [filtersEnabled]="state.filtersEnabled()"
+          [sortingEnabled]="state.sortingEnabled()"
+          [activeFilterCriteriaCount]="activeFilterCriteriaCount"
+          [isHeaderFrozen]="isHeaderFrozen"
+          [frozenColCount]="frozenColKeys.length"
+          [isExportingExcel]="isExportingExcel"
+          [isPasswordColumnActive]="isPasswordColumnActive"
+          [isCurrentColumnUnmasked]="isCurrentColumnUnmasked"
+          [isCurrentCellUnmasked]="isCurrentCellUnmasked"
+          [activeInSheetTool]="activeInSheetTool"
+          [booleanDisplayStyle]="booleanDisplayStyle"
+          (tabLabelClick)="setTopTab($event)"
+          (action)="onRibbonMenuAction($event, colConfigOp)"
+          (openTable)="openTableInSheet($event)"
+          (openTableActionMenu)="openTableActionMenu($event.event, $event.table)"
+          (openReport)="openReportInSheet($event)"
+          (toggleFavoriteReport)="toggleFavoriteReport($event.reportId, $event.event)">
+        </studio-ribbon-menus>
       </div>
 
       <!-- Menu Bar Right: Mode Switcher, Save / Sync DB, & Dark Mode Toggle -->
@@ -217,8 +223,8 @@
       </div>
     </div>
 
-    <!-- Ribbon Content Strip (Few cm area, switches with tabs, horizontally scrollable) -->
-    <div class="ribbon-strip">
+    <!-- Ribbon Content Strip (Few cm area, switches with tabs, horizontally scrollable, collapses cleanly) -->
+    <div class="ribbon-strip" *ngIf="!isRibbonCollapsed">
 
       <!-- RIBBON TAB 1: HOME TOOLS -->
       <div *ngIf="activeTopTab === 'home'" class="ribbon-content-row">
@@ -273,19 +279,46 @@
 
         <div class="ribbon-v-sep"></div>
 
-        <!-- Section: Sort & Filter -->
+        <!-- Section: Search & Filter -->
         <div class="ribbon-group">
           <div class="ribbon-group-items">
-            <button class="ribbon-tool-btn" [class.active]="state.filtersEnabled()" (click)="state.toggleFiltersEnabled()" title="Toggle Filters">
-              <i class="pi pi-filter"></i>
-              <span class="ribbon-tool-lbl">Filters</span>
+            <button class="ribbon-tool-btn"
+                    (click)="openOmniSearch()"
+                    title="Spotlight Omni-Search across all project tables (Ctrl+K)">
+              <i class="pi pi-search" style="color: #6366f1;"></i>
+              <span class="ribbon-tool-lbl">Omni Search</span>
             </button>
+
+            <!-- Unified Filter Button: Main toggles Column Filters (On/Off), Arrow opens Advance Filter Wizard Modal -->
+            <div class="ribbon-tool-split-btn"
+                 [class.active]="state.filtersEnabled() || showFilterWizardModal || activeFilterCriteriaCount > 0"
+                 [class.filter-active]="state.filtersEnabled()"
+                 [class.wizard-active]="showFilterWizardModal || activeFilterCriteriaCount > 0">
+              <button class="ribbon-split-main"
+                      [class.active]="state.filtersEnabled()"
+                      (click)="state.toggleFiltersEnabled()"
+                      title="Toggle Column Filter Row (On/Off)">
+                <i class="pi pi-filter" [style.color]="state.filtersEnabled() ? '#0284c7' : ''"></i>
+                <span class="ribbon-tool-lbl">Filters</span>
+              </button>
+              <button class="ribbon-split-arrow"
+                      [class.active]="showFilterWizardModal"
+                      (click)="openFilterWizard()"
+                      [disabled]="!isCurrentSheetTable"
+                      title="Advance Filter Wizard: Open modal filter builder">
+                <i class="pi pi-chevron-down"></i>
+                <span *ngIf="activeFilterCriteriaCount > 0" class="split-arrow-badge" title="{{ activeFilterCriteriaCount }} active advance criteria">
+                  {{ activeFilterCriteriaCount }}
+                </span>
+              </button>
+            </div>
+
             <button class="ribbon-tool-btn" [class.active]="state.sortingEnabled()" (click)="state.toggleSortingEnabled()" title="Toggle Sorting">
               <i class="pi pi-sort-alt"></i>
               <span class="ribbon-tool-lbl">Sorting</span>
             </button>
           </div>
-          <span class="ribbon-group-name">Sort & Filter</span>
+          <span class="ribbon-group-name">Search & Filter</span>
         </div>
 
         <div class="ribbon-v-sep"></div>
@@ -343,8 +376,9 @@
 
         <!-- Small simple boxes for each table -->
         <div class="ribbon-boxes-track">
-          <!-- 1st Small Box: Create New Table -->
-          <div class="ribbon-small-box create-table-box"
+          <!-- 1st Small Box: Create New Table (Admin Only) -->
+          <div *ngIf="isAdmin"
+               class="ribbon-small-box create-table-box"
                (click)="openCreateTable()"
                title="Create new table in this database">
             <div class="box-icon-wrap">
@@ -360,15 +394,16 @@
                class="ribbon-small-box"
                [class.active-box]="isTableOpen(tbl.table)"
                (click)="openTableInSheet(tbl.table)"
+               (contextmenu)="openTableActionMenu($event, tbl)"
                [title]="tbl.display_name ? (tbl.display_name + ' (' + tbl.table + ')') : tbl.table">
 
-            <!-- Corner Star Favorite Button -->
+            <!-- Top-Right Vertical 3-Dot Action Menu Button (Option A) -->
             <button type="button"
-                    class="box-star-btn"
-                    [class.starred]="favoriteTables.has(tbl.table)"
-                    (click)="toggleFavoriteTable(tbl.table, $event)"
-                    [title]="favoriteTables.has(tbl.table) ? 'Remove favorite' : 'Add to startup sheets'">
-              <i class="pi" [ngClass]="favoriteTables.has(tbl.table) ? 'pi-star-fill' : 'pi-star'"></i>
+                    class="box-menu-btn"
+                    [class.menu-open]="tableActionMenu.visible && tableActionMenu.table === tbl.table"
+                    (click)="openTableActionMenu($event, tbl)"
+                    title="Table actions (Edit, Favorite, Delete)">
+              <i class="pi pi-ellipsis-v"></i>
             </button>
 
             <div class="box-icon-wrap">
@@ -377,7 +412,14 @@
             <div class="box-info">
               <span class="box-name-eng-main">{{ tbl.display_name || tbl.table }}</span>
             </div>
-            <span *ngIf="isTableOpen(tbl.table)" class="box-dot" title="Sheet open"></span>
+
+            <!-- Bottom-Right Compact Indicators: Favorite Star (only when ON) + Open Dot -->
+            <div class="box-bottom-indicators">
+              <i *ngIf="favoriteTables.has(tbl.table)"
+                 class="pi pi-star-fill box-fav-mini"
+                 title="Favorite startup sheet"></i>
+              <span *ngIf="isTableOpen(tbl.table)" class="box-dot-inline" title="Sheet open"></span>
+            </div>
           </div>
         </div>
       </div>
@@ -454,6 +496,21 @@
             </button>
           </div>
           <span class="ribbon-group-name">DISPLAY</span>
+        </div>
+
+        <div class="ribbon-v-sep" *ngIf="isCurrentSheetTable"></div>
+
+        <!-- Section: Superior Default Filters (Security & Row Partitioning) -->
+        <div class="ribbon-group" *ngIf="isCurrentSheetTable && isAdmin">
+          <div class="ribbon-group-items">
+            <button class="ribbon-tool-btn"
+                    (click)="openDefaultFiltersModal()"
+                    title="Superior Default Filters: Security & Row Partitioning">
+              <i class="pi pi-shield" style="color: #f59e0b;"></i>
+              <span class="ribbon-tool-lbl">Default Filters</span>
+            </button>
+          </div>
+          <span class="ribbon-group-name">DEFAULT FILTERS</span>
         </div>
 
         <div class="ribbon-v-sep" *ngIf="isCurrentSheetTable"></div>
@@ -570,18 +627,32 @@
            (ngModelChange)="onFormulaChange($event)"
            placeholder="Select a cell or type value here...">
 
-    <!-- Direct DB Search & Record Counter (Shifted to Right Area of Formula Bar) -->
+    <!-- Direct DB Smart Search, Filter Wizard Trigger & Record Counter -->
     <div class="formula-bar-right-area">
       <div class="formula-search-field">
         <i class="pi pi-search search-ico"></i>
         <input type="text"
                class="formula-search-inp"
-               placeholder="Direct DB Search..."
+               placeholder="Smart DB Search (@col, >val, &quot;phrase&quot;)..."
+               title="Smart DB Search &amp; Filter: Type keywords or @col value, >50, 10..100, !not, &quot;phrase&quot;"
                [ngModel]="state.dbSearchQuery()"
                (ngModelChange)="onDbSearchInput($event)">
         <button *ngIf="state.dbSearchQuery()" class="clear-btn-inline" (click)="clearDbSearch()" title="Clear search">✕</button>
         <span *ngIf="state.isLoadingDb()" class="spin-inline"><i class="pi pi-spin pi-spinner"></i></span>
       </div>
+
+      <!-- Advance Filter Wizard Modal Quick Trigger Button -->
+      <button type="button"
+              class="formula-filter-btn"
+              [class.active]="showFilterWizardModal || activeFilterCriteriaCount > 0"
+              (click)="openFilterWizard()"
+              [disabled]="!isCurrentSheetTable"
+              title="Open Advance Filter Wizard Modal">
+        <i class="pi pi-filter"></i>
+        <span class="filter-btn-text">Filter</span>
+        <span *ngIf="activeFilterCriteriaCount > 0" class="filter-active-badge">{{ activeFilterCriteriaCount }}</span>
+      </button>
+
       <div *ngIf="!isCurrentSheetRough" class="formula-record-pill" title="Total database records">
         <i class="pi pi-database"></i>
         <span>{{ state.rows().length }} / {{ state.totalDbRecords() }}</span>
@@ -869,6 +940,8 @@
                                [visibleHeaders]="visibleHeaders"
                                [reminderRulesList]="reminderRulesList"
                                [isSavingReminderRule]="isSavingReminderRule"
+                               [activeFiltersCount]="activeFilterCriteriaCount"
+                               [activeFilterRawQuery]="activeFilterRawQuery"
                                (close)="closeInSheetWorkbench()"
                                (addUiSutra)="onWorkbenchAddUiSutra($event)"
                                (removeUiSutra)="removeUiSutra($event)"
@@ -879,7 +952,10 @@
                                (updateReminderRule)="onWorkbenchUpdateReminderRule($event)"
                                (deleteReminderRule)="onWorkbenchDeleteReminderRule($event)"
                                (evaluateAllReminders)="triggerReminderEvaluation()"
-                               (openFullSheet)="openRemindersSheet()">
+                               (openFullSheet)="openRemindersSheet()"
+                               (applyFilterWizard)="onApplyFilterWizard($event)"
+                               (clearFilterWizard)="onClearFilterWizard()"
+                               (openDefaultFiltersModal)="openDefaultFiltersModal()">
     </sutram-in-sheet-workbench>
 
     <!-- Dedicated Reminder Results Sheet Canvas (Universal Alert Results Dashboard) -->
@@ -1057,6 +1133,7 @@
                  [unmaskedCellsSet]="unmaskedCellsSet"
                  [frozenColKeys]="frozenColKeys"
                  [isHeaderFrozen]="isHeaderFrozen"
+                 [referencingTables]="currentReferencingTables"
                  (loadMore)="onLoadMore()"
                  (filterChanged)="onGridFilterChanged()"
                  (sortChanged)="onGridSortChanged()"
@@ -1071,7 +1148,8 @@
                  (requestUnmask)="onGridRequestUnmask($event)"
                  (requestMask)="onGridRequestMask($event)"
                  (requestUnmaskCell)="onGridRequestUnmaskCell($event)"
-                 (requestMaskCell)="onGridRequestMaskCell($event)">
+                 (requestMaskCell)="onGridRequestMaskCell($event)"
+                 (openReferenceClone)="openReferenceCloneSheet($event)">
     </sutram-grid>
   </main>
 
@@ -1082,6 +1160,7 @@
       <div *ngFor="let tab of sheetTabs"
            class="tab-pill"
            [class.active-tab]="activeSheetId === tab.id"
+           [class.filtered-clone-tab]="tab.isFilteredClone"
            (click)="switchSheet(tab.id)"
            (dblclick)="startRenameTab(tab, $event)"
            (contextmenu)="openTabContextMenu($event, tab)">
@@ -1090,7 +1169,7 @@
         <!-- Regular Sheet Tab Title -->
         <span *ngIf="renamingTabId !== tab.id"
               class="tab-title-text"
-              title="डबल-क्लिक या राइट-क्लिक करके नाम बदलें (Double-click or right-click to rename)">
+              [title]="tab.isFilteredClone ? ('Filtered Reference View: ' + tab.title) : 'डबल-क्लिक या राइट-क्लिक करके नाम बदलें (Double-click or right-click to rename)'">
           {{ tab.title }}
         </span>
 
@@ -1387,12 +1466,43 @@
 
   </div>
 
-  <!-- Dynamic Table Designer Dialog (Native in Excel UI) -->
+  <!-- Compact Table Action Popover Menu (Option A: Edit, Favorite, Delete) -->
+  <div *ngIf="tableActionMenu.visible"
+       class="studio-table-action-menu"
+       [style.left.px]="tableActionMenu.x"
+       [style.top.px]="tableActionMenu.y"
+       (click)="$event.stopPropagation()">
+    <button *ngIf="isAdmin"
+            type="button"
+            class="table-act-item"
+            (click)="openEditTable(tableActionMenu.table)">
+      <i class="pi pi-pencil text-primary"></i>
+      <span>Edit Table</span>
+    </button>
+    <button type="button"
+            class="table-act-item"
+            (click)="toggleFavoriteTable(tableActionMenu.table, $event); closeTableActionMenu()">
+      <i class="pi" [ngClass]="favoriteTables.has(tableActionMenu.table) ? 'pi-star text-warning' : 'pi-star-fill text-warning'"></i>
+      <span>{{ favoriteTables.has(tableActionMenu.table) ? 'Remove Favorite' : 'Add to Favorites' }}</span>
+    </button>
+    <div *ngIf="isAdmin" class="table-act-divider"></div>
+    <button *ngIf="isAdmin"
+            type="button"
+            class="table-act-item danger"
+            (click)="confirmDeleteTable(tableActionMenu.table, tableActionMenu.displayName)">
+      <i class="pi pi-trash"></i>
+      <span>Delete Table</span>
+    </button>
+  </div>
+
+  <!-- Dynamic Table Designer Dialog (Create & Edit Mode) -->
   <sutram-table-designer-dialog
     [(visible)]="showTableDesignerModal"
+    [editTableName]="editTableName"
     [isDarkMode]="isDarkMode"
     [apiBase]="apiBase"
-    (tableCreated)="onTableCreated($event)">
+    (tableCreated)="onTableCreated($event)"
+    (tableUpdated)="onTableUpdated($event)">
   </sutram-table-designer-dialog>
 
   <!-- AI Vision OCR Modal Dialog (Opens in a Dedicated Modal, Creates New Sheet) -->
@@ -1409,9 +1519,150 @@
     [(visible)]="showAuthDialog"
     [isDarkMode]="isDarkMode"
     [apiBase]="apiBase"
+    [projectSlug]="getResolvedProjectSlug()"
     [canDismiss]="authDialogCanDismiss"
-    (authenticated)="onAuthenticated($event)">
+    (authenticated)="onAuthenticated($event)"
+    (backToHub)="exitToHub.emit()"
+    (emergencyReset)="emergencyReset.emit()">
   </sutram-auth-dialog>
+
+  </ng-container>
+
+  <!-- Opaque Full-Canvas Project Lock Gate (Shown until project user authenticates) -->
+  <ng-template #projectLockScreen>
+    <div class="project-lock-gate">
+      <div class="project-lock-card" *ngIf="isCheckingAuth">
+        <div class="lock-icon-badge">
+          <i class="pi pi-spin pi-spinner"></i>
+        </div>
+        <h2 class="lock-title">Opening Workspace...</h2>
+        <p class="lock-subtitle">Verifying project access cleanly</p>
+      </div>
+
+      <div class="project-lock-card" *ngIf="!isCheckingAuth">
+        <div class="lock-icon-badge">
+          <i class="pi pi-lock"></i>
+        </div>
+        <h2 class="lock-title">Project Access Required</h2>
+        <p class="lock-subtitle">
+          Sign in with your project credentials to access
+          <strong class="font-mono" *ngIf="getResolvedProjectSlug()">{{ getResolvedProjectSlug() }}</strong>
+          <span *ngIf="!getResolvedProjectSlug()">this project workspace</span>
+        </p>
+
+        <div class="lock-error-box" *ngIf="lockErrorMessage">
+          <i class="pi pi-exclamation-triangle"></i>
+          <span>{{ lockErrorMessage }}</span>
+        </div>
+
+        <form (ngSubmit)="onLockGateLogin()" class="lock-form">
+          <div class="lock-field">
+            <label for="lockUsername">Username</label>
+            <span class="p-input-icon-left w-full">
+              <i class="pi pi-user"></i>
+              <input
+                id="lockUsername"
+                type="text"
+                pInputText
+                class="p-inputtext-sm w-full font-mono"
+                [(ngModel)]="lockUsername"
+                name="lockUsername"
+                placeholder="e.g. admin or author"
+                autocomplete="username"
+                [disabled]="isLockAuthenticating"
+                autofocus />
+            </span>
+          </div>
+
+          <div class="lock-field">
+            <label for="lockPassword">Password</label>
+            <p-password
+              id="lockPassword"
+              [(ngModel)]="lockPassword"
+              name="lockPassword"
+              [toggleMask]="true"
+              [feedback]="false"
+              placeholder="Password (leave blank if empty)"
+              styleClass="w-full lock-password-wrap"
+              inputStyleClass="w-full p-inputtext-sm font-mono"
+              [disabled]="isLockAuthenticating">
+            </p-password>
+          </div>
+
+          <button
+            pButton
+            type="submit"
+            class="p-button-primary w-full lock-submit-btn"
+            icon="pi pi-sign-in"
+            [loading]="isLockAuthenticating"
+            [label]="isLockAuthenticating ? 'Verifying...' : 'Unlock Project'">
+          </button>
+
+          <!-- Escape & Reset Links -->
+          <div class="lock-footer-links">
+            <button
+              type="button"
+              class="lock-hub-link-btn"
+              (click)="onLockExitToHub()">
+              <i class="pi pi-arrow-left"></i> Back to Projects Hub
+            </button>
+            <button
+              type="button"
+              class="lock-reset-link-btn"
+              (click)="onLockEmergencyReset()">
+              <i class="pi pi-eraser"></i> Clear Cache & Reset
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </ng-template>
+
+  <!-- Universal Omni-Search Spotlight Modal (Ctrl+K) -->
+  <sutram-omni-search
+    [(visible)]="showOmniSearchModal"
+    [isDarkMode]="isDarkMode"
+    [availableTables]="orderedTablesForOmni"
+    (selectResult)="onOmniSearchResultSelected($event)">
+  </sutram-omni-search>
+
+  <!-- Superior Default Filter / Partitioning Dialog -->
+  <sutram-default-filter-dialog
+    [(visible)]="showDefaultFilterModal"
+    [isDarkMode]="isDarkMode"
+    [tableName]="currentActiveTableName"
+    [tableTitle]="currentActiveSheetTitle"
+    [isAdmin]="isAdmin"
+    [currentUser]="'admin'"
+    (filtersChanged)="onSuperiorFiltersChanged()">
+  </sutram-default-filter-dialog>
+
+  <!-- Advance Filter Wizard Modal Dialog -->
+  <p-dialog [(visible)]="showFilterWizardModal"
+            [modal]="true"
+            [draggable]="true"
+            [resizable]="false"
+            [dismissableMask]="true"
+            [style]="{ width: '92vw', maxWidth: '1040px' }"
+            [contentStyle]="{ minHeight: '380px', maxHeight: '78vh', padding: '0' }"
+            styleClass="sutram-studio-dialog sutram-filter-wizard-dialog shadow-xl"
+            [header]="'फ़िल्टर विज़ार्ड (Advance Filter) — ' + (currentActiveSheetTitle || currentActiveTableName || '')">
+    <sutram-filter-wizard
+      *ngIf="showFilterWizardModal"
+      [isDarkMode]="isDarkMode"
+      [isModal]="true"
+      [tableName]="currentActiveTableName"
+      [tableTitle]="currentActiveSheetTitle || currentActiveTableName"
+      [columns]="visibleHeaders.length > 0 ? visibleHeaders : currentTableColumns"
+      [activeFiltersCount]="activeFilterCriteriaCount"
+      [rawQuery]="activeFilterRawQuery"
+      [columnFilters]="state.columnFilters()"
+      (applyFilters)="onApplyFilterWizard($event); showFilterWizardModal = false"
+      (clearFilters)="onClearFilterWizard(); showFilterWizardModal = false"
+      (openDefaultFiltersModal)="openDefaultFiltersModal(); showFilterWizardModal = false"
+      (close)="showFilterWizardModal = false">
+    </sutram-filter-wizard>
+  </p-dialog>
 
 </div>
 

@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, HostListener } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Subscription } from 'rxjs';
-import { SutramExcelStudioComponent } from '../ng-sutramui-excel/lib/components/sutram-excel-studio/sutram-excel-studio.component';
+import { SutramExcelStudioComponent } from 'ng-sutramui-excel';
 import { ProjectContextService } from './services/project-context.service';
 import { ProjectItem, MasterUser } from './models/project.model';
 
@@ -24,6 +24,7 @@ export class AppComponent implements OnInit, OnDestroy {
   public showLanModal: boolean = false;
   public showUpdateModal: boolean = false;
   public showResetConfirmModal: boolean = false;
+  private isSelectingProjectTab: boolean = false;
   private subs: Subscription[] = [];
 
   @HostListener('window:keydown', ['$event'])
@@ -104,6 +105,7 @@ export class AppComponent implements OnInit, OnDestroy {
           isFirstProjectEmit = false;
           return;
         }
+        if (this.isSelectingProjectTab) return;
         if (!activeProj && this.isStudioMounted) {
           this.isStudioMounted = false;
           this.tablesList = [];
@@ -151,9 +153,6 @@ export class AppComponent implements OnInit, OnDestroy {
       rights: evt.rights || [],
       token: evt.token
     });
-    if (this.projectContext.activeProject?.project_slug === evt.projectSlug) {
-      this.loadTablesForProject(evt.projectSlug);
-    }
     this.cdr.markForCheck();
   }
 
@@ -193,6 +192,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   public onSelectProjectTab(project: ProjectItem, forceSwitch: boolean = false): void {
+    if (this.isSelectingProjectTab) return;
     if (!forceSwitch && this.projectContext.activeProject?.project_slug === project.project_slug && !this.showingHub && this.isStudioMounted) {
       return;
     }
@@ -203,32 +203,29 @@ export class AppComponent implements OnInit, OnDestroy {
       if (!confirmLeave) return;
     }
 
-    this.showingHub = false;
-    this.isStudioMounted = false;
-    this.projectContext.setActiveProject(project);
+    this.isSelectingProjectTab = true;
+    try {
+      this.showingHub = false;
+      this.isStudioMounted = false;
+      this.projectContext.setActiveProject(project);
 
-    const savedTable = this.projectTables[project.project_slug] || localStorage.getItem(`sutram_active_table_${project.project_slug}`) || '';
-    this.selectedTable = savedTable;
-    this.tablesList = [];
+      const savedTable = this.projectTables[project.project_slug] || localStorage.getItem(`sutram_active_table_${project.project_slug}`) || '';
+      this.selectedTable = savedTable;
+      this.tablesList = [];
 
-    const finishMount = () => {
-      if (this.projectContext.isProjectAuthenticated(project.project_slug)) {
-        this.loadTablesForProject(project.project_slug, () => {
-          this.isStudioMounted = true;
-          this.cdr.markForCheck();
-        });
-      } else {
-        // Never pre-fetch project tables/data before project login; studio mounts directly to opaque Lock Gate
+      const finishMount = () => {
         this.isStudioMounted = true;
         this.cdr.markForCheck();
-      }
-    };
+      };
 
-    // Notify server of active slug switch, then mount
-    this.http.post(`/api/_sutram/master/projects/switch/${encodeURIComponent(project.project_slug)}`, {}).subscribe({
-      next: () => finishMount(),
-      error: () => finishMount()
-    });
+      // Deduplicated server active slug sync, then mount
+      this.projectContext.switchServerProject(project.project_slug).subscribe({
+        next: () => finishMount(),
+        error: () => finishMount()
+      });
+    } finally {
+      this.isSelectingProjectTab = false;
+    }
   }
 
   public onCloseProjectTab(project: ProjectItem): void {
@@ -340,9 +337,6 @@ export class AppComponent implements OnInit, OnDestroy {
       this.saveProjectTablesMap();
     }
     this.selectedTable = tableName;
-    if (slug) {
-      this.loadTablesForProject(slug);
-    }
     this.cdr.markForCheck();
   }
 }

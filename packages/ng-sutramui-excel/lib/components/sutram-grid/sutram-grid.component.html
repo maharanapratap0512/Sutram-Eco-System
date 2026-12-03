@@ -48,6 +48,9 @@
         </div>
         <div class="context-menu-divider"></div>
       </ng-container>
+
+      <!-- References Submenu (Used In / Linked Tables) -->
+      <ng-container *ngTemplateOutlet="referencesSubmenuBlock"></ng-container>
     </ng-container>
 
     <!-- Column Header Actions (Copy, Cut, Paste, Hide, Freeze, Mask/Unmask, Format) -->
@@ -239,6 +242,9 @@
         <span *ngIf="isRowHighlighted(contextMenuState.row)" class="badge-hl-tag ms-auto">HL</span>
       </div>
 
+      <!-- References Submenu (Used In / Linked Tables) -->
+      <ng-container *ngTemplateOutlet="referencesSubmenuBlock"></ng-container>
+
       <!-- Delete Row (Soft Red) -->
       <ng-container *ngIf="enableDelete">
         <div class="context-menu-divider"></div>
@@ -248,6 +254,40 @@
         </div>
       </ng-container>
     </ng-container>
+
+    <!-- Reusable Cascading References Submenu Template -->
+    <ng-template #referencesSubmenuBlock>
+      <ng-container *ngIf="referencingTables && referencingTables.length > 0">
+        <div class="context-menu-divider"></div>
+        <div class="context-menu-item has-submenu"
+             (mouseenter)="openSubmenu('references', $event)"
+             (mouseleave)="closeSubmenu()">
+          <i class="pi pi-sitemap text-primary"></i>
+          <span>References</span>
+          <i class="pi pi-chevron-right ms-auto submenu-arrow"></i>
+
+          <div class="context-submenu shadow-lg"
+               [class.submenu-flip-left]="submenuFlipLeft"
+               style="max-height: 280px; overflow-y: auto;"
+               *ngIf="activeSubmenu === 'references'">
+            <div class="context-submenu-header">Open Filtered Sheet</div>
+            <div *ngIf="!hasSavedRowPk(contextMenuState.row)" class="context-menu-item disabled-item" style="opacity: 0.55; cursor: not-allowed;">
+              <i class="pi pi-info-circle"></i>
+              <span>Save row first to view references</span>
+            </div>
+            <ng-container *ngIf="hasSavedRowPk(contextMenuState.row)">
+              <div *ngFor="let ref of referencingTables"
+                   class="context-menu-item"
+                   (click)="onSelectReferenceTarget(ref, $event)">
+                <i class="pi pi-table text-primary"></i>
+                <span>{{ ref.display_name }}<ng-container *ngIf="ref.hasMultipleFks"> ({{ ref.fkLabel || ref.fkName }})</ng-container></span>
+                <i class="pi pi-external-link ms-auto" style="font-size: 10px; opacity: 0.6;"></i>
+              </div>
+            </ng-container>
+          </div>
+        </div>
+      </ng-container>
+    </ng-template>
   </div>
 
   <!-- 2. Floating Smart Dropdown Menu (FK Reference or Static List Lookup) -->
@@ -539,6 +579,7 @@
           <div class="cell-box"
                [class.cell-active]="state.selectedCell()?.rowIdx === rowIndex && state.selectedCell()?.colKey === (col.key || col.name)"
                [class.cell-editing]="isCellEditing(rowIndex, col.key || col.name)"
+               [class.has-date-picker-icon]="!isCellEditing(rowIndex, col.key || col.name) && isDateColumn(col) && !col.readonly && !col.is_fk_subcol && !col.is_temp && !col.is_virtual && state.selectedCell()?.rowIdx === rowIndex && state.selectedCell()?.colKey === (col.key || col.name)"
                [class.cell-bad]="state.isAuditMode() && row.cells[col.key || col.name] && row.cells[col.key || col.name]?.isValid === false"
                [class.cell-edited]="row.cells[col.key || col.name]?.isModified"
                [class.cell-new]="row.isNew && isRowPopulated(row)"
@@ -611,6 +652,14 @@
                 <span *ngIf="!isPasswordColumn(col) || isCellUnmasked(rowIndex, col.key || col.name)"
                       class="cell-value-text text-truncate"
                       [style.textAlign]="textAlign">{{ formatCellValue(col, row.cells[col.key || col.name]?.value) }}</span>
+                <button *ngIf="isDateColumn(col) && !col.readonly && !col.is_fk_subcol && !col.is_temp && !col.is_virtual && state.selectedCell()?.rowIdx === rowIndex && state.selectedCell()?.colKey === (col.key || col.name)"
+                        type="button"
+                        class="cell-date-picker-trigger"
+                        title="Pick Date"
+                        (mousedown)="$event.stopPropagation()"
+                        (click)="openDatePickerFromSelectedCell(rowIndex, col.key || col.name, row, $event)">
+                  <i class="pi pi-calendar"></i>
+                </button>
               </ng-template>
             </ng-template>
 

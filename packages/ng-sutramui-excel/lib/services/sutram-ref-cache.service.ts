@@ -8,7 +8,7 @@
  */
 
 import { Injectable } from '@angular/core';
-import { Observable, of, tap, catchError, Subject } from 'rxjs';
+import { Observable, of, tap, catchError, finalize, shareReplay, Subject } from 'rxjs';
 import { SutramExcelApiService } from './sutram-excel-api.service';
 import { cleanString, stringSimilarity } from '../utils/normalization.utils';
 
@@ -29,6 +29,7 @@ export class SutramRefCacheService {
   private cache = new Map<string, any[]>();
   private formattedCache = new Map<string, SutramRefOption[]>();
   private inFlight = new Map<string, Observable<any[]>>();
+  private failedUntil = new Map<string, number>();
   private tableConfigs = new Map<string, { ref_select?: string[]; ref_data?: string }>();
 
   /** Emits the table name whenever a reference dataset finishes loading and caching */
@@ -67,8 +68,14 @@ export class SutramRefCacheService {
     return this.cache.has(cleanTable);
   }
 
+  public isLoading(table: string): boolean {
+    if (!table) return false;
+    const cleanTable = table.toLowerCase().trim();
+    return this.inFlight.has(cleanTable);
+  }
+
   /**
-   * Loads reference data for a given table, utilizing cache if already loaded.
+   * Loads reference data for a given table, deduplicating concurrent requests via shareReplay(1).
    */
   public loadRefData(table: string): Observable<any[]> {
     if (!table) return of([]);
@@ -82,18 +89,27 @@ export class SutramRefCacheService {
       return this.inFlight.get(cleanTable)!;
     }
 
+    const retryAt = this.failedUntil.get(cleanTable);
+    if (retryAt && Date.now() < retryAt) {
+      return of([]);
+    }
+
     const obs = this.api.getRefData(cleanTable).pipe(
       tap((records: any[]) => {
+        this.failedUntil.delete(cleanTable);
         this.cache.set(cleanTable, records || []);
         this.buildFormattedCache(cleanTable, records || []);
-        this.inFlight.delete(cleanTable);
         this.tableLoaded$.next(cleanTable);
       }),
       catchError((err: any) => {
         console.error(`[SutramRefCache] Failed to load ref data for ${cleanTable}:`, err);
-        this.inFlight.delete(cleanTable);
+        this.failedUntil.set(cleanTable, Date.now() + 15000);
         return of([]);
-      })
+      }),
+      finalize(() => {
+        this.inFlight.delete(cleanTable);
+      }),
+      shareReplay({ bufferSize: 1, refCount: false })
     );
 
     this.inFlight.set(cleanTable, obs);
@@ -105,9 +121,9 @@ export class SutramRefCacheService {
    */
   public preloadTables(tables: string[]): void {
     if (!tables || tables.length === 0) return;
-    const unique = Array.from(new Set(tables.map(t => t.toLowerCase().trim())));
+    const unique = Array.from(new Set(tables.map(t => (t || '').toLowerCase().trim()).filter(Boolean)));
     for (const tbl of unique) {
-      if (tbl && !this.cache.has(tbl)) {
+      if (!this.cache.has(tbl) && !this.inFlight.has(tbl)) {
         this.loadRefData(tbl).subscribe();
       }
     }
@@ -486,5 +502,6 @@ export class SutramRefCacheService {
     this.cache.clear();
     this.formattedCache.clear();
     this.inFlight.clear();
+    this.failedUntil.clear();
   }
 }

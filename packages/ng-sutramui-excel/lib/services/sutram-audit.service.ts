@@ -113,7 +113,9 @@ export class SutramAuditService {
       } else {
         // If reference cache is still downloading over HTTP from backend:
         if (!isRefLoaded) {
-          this.refCache.loadRefData(header.ref_table).subscribe();
+          if (!this.refCache.isLoading(header.ref_table)) {
+            this.refCache.loadRefData(header.ref_table).subscribe();
+          }
           // If this is an existing database record and wasn't modified by user, keep valid while loading
           if (!row?.isNew && row?._rawOriginal && !cell.isModified) {
             cell.isValid = true;
@@ -199,6 +201,18 @@ export class SutramAuditService {
    * Audits all rows in the grid
    */
   public auditAll(rows: SutramRow[], headers: SutramHeaderConfig[]): void {
+    if (!rows || rows.length === 0 || !headers || headers.length === 0) return;
+
+    const missingRefTables = Array.from(new Set(
+      headers
+        .filter(h => (h.type === 'ref' || !!h.ref_table) && h.ref_table)
+        .map(h => h.ref_table!)
+        .filter(tbl => !this.refCache.isTableLoaded(tbl) && !this.refCache.isLoading(tbl))
+    ));
+    if (missingRefTables.length > 0) {
+      this.refCache.preloadTables(missingRefTables);
+    }
+
     for (const r of rows) {
       this.validateRow(r, headers);
     }
