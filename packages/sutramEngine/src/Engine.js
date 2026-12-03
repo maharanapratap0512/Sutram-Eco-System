@@ -115,6 +115,8 @@ class Engine {
         // ── internal state ────────────────────────────────────
         this._schema = {};
         this._tableCache = {};
+        this._schemaVersion = 0;
+        this._defaultRouter = null;
 
         // ── sub-managers (all operate uniformly through Engine / Core) ─
         this.trigger = new TriggerManager(this);
@@ -168,6 +170,7 @@ class Engine {
             await this._rebootstrapManaged();
         }
 
+        this._schemaVersion += 1;
         const count = Object.keys(this._schema || {}).length;
         console.log(`[sutramEngine] Bootstrapped — ${count} table(s), dialect: ${this.dialect}, mode: ${this._mode}`);
     }
@@ -527,8 +530,14 @@ class Engine {
         return await this.ui.importUi(uiConfig);
     }
 
-    router() {
-        return buildRouter(this);
+    router(options = null) {
+        if (!options) {
+            if (!this._defaultRouter) {
+                this._defaultRouter = buildRouter(this);
+            }
+            return this._defaultRouter;
+        }
+        return buildRouter(this, options);
     }
 
     // ─────────────────────────────────────────────────────────

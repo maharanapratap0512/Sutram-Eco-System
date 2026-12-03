@@ -98,21 +98,9 @@ function buildExcelRouter(sutramExcel) {
     }
 
     // ── GET /tables ───────────────────────────────────────────
-    router.get('/tables', (req, res) => {
+    router.get('/tables', async (req, res) => {
         try {
-            // Dynamically register any active user tables from engine schema not yet in _configs
-            if (sutramExcel && sutramExcel.engine) {
-                const schema = sutramExcel.engine._schema || {};
-                for (const tableName of Object.keys(schema)) {
-                    if (tableName.startsWith('sys_') || tableName.startsWith('xls_') || tableName.startsWith('sqlite_')) continue;
-                    if (!sutramExcel._configs[tableName]) {
-                        try {
-                            const tbl = sutramExcel.engine.table(tableName);
-                            if (tbl) sutramExcel.register(tbl);
-                        } catch {}
-                    }
-                }
-            }
+            await sutramExcel.syncWithEngine();
             const tables = Object.entries(sutramExcel._configs)
                 .filter(([name]) => !name.startsWith('sys_') && !name.startsWith('xls_') && !name.startsWith('sqlite_'))
                 .filter(([name]) => {
@@ -175,7 +163,8 @@ function buildExcelRouter(sutramExcel) {
     });
 
     // ── GET /config/:table ────────────────────────────────────
-    router.get('/config/:table', (req, res) => {
+    router.get('/config/:table', async (req, res) => {
+        await sutramExcel.syncWithEngine();
         const acc = checkTableAccess(req, res, req.params.table, 'view');
         if (!acc.allowed) return;
         const cfg = getConfig(req.params.table, res);

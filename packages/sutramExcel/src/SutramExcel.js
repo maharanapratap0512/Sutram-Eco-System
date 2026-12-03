@@ -37,6 +37,8 @@ class SutramExcel {
 
         this.engine = engine;
         this._configs = {};   // { tableName: derivedConfig }
+        this._customConfigs = {};
+        this._syncedSchemaVersion = -1;
         this._deriver = new ConfigDeriver(engine);
         this._migrator = new ExcelMigrator(engine);
 
@@ -95,6 +97,7 @@ class SutramExcel {
             );
         }
 
+        this._customConfigs[tableInstance.tableName] = config;
         const derived = this._deriver.derive(tableInstance, config);
         this._configs[tableInstance.tableName] = derived;
 
@@ -105,9 +108,45 @@ class SutramExcel {
     unregister(tableName) {
         if (tableName && this._configs[tableName]) {
             delete this._configs[tableName];
+            delete this._customConfigs[tableName];
             console.log(`[sutramexcel] ✓ Unregistered: ${tableName}`);
         }
         return this;
+    }
+
+    async syncWithEngine(force = false) {
+        const schema = this.engine?._schema;
+        if (!schema) return;
+        const currentVersion = this.engine._schemaVersion ?? 0;
+        if (!force && this._syncedSchemaVersion === currentVersion) return;
+
+        const activeNames = new Set(
+            Object.keys(schema).filter(t => !t.startsWith('sys_') && !t.startsWith('xls_') && !t.startsWith('sqlite_'))
+        );
+
+        for (const existing of Object.keys(this._configs)) {
+            if (!activeNames.has(existing)) {
+                this.unregister(existing);
+            }
+        }
+
+        for (const tableName of activeNames) {
+            try {
+                const tbl = this.engine.table(tableName);
+                if (!tbl) continue;
+                const custom = { ...(this._customConfigs[tableName] || {}) };
+                if (!custom.display_name && this.engine.ui?.getTableSchema) {
+                    try {
+                        const ui = await this.engine.ui.getTableSchema(tableName);
+                        if (ui?.display_name) custom.display_name = ui.display_name;
+                    } catch {}
+                }
+                const derived = this._deriver.derive(tbl, custom);
+                this._configs[tableName] = derived;
+            } catch {}
+        }
+
+        this._syncedSchemaVersion = currentVersion;
     }
 
     // ─────────────────────────────────────────────────────────
