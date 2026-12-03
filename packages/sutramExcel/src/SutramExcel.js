@@ -94,6 +94,10 @@ class SutramExcel {
     // config.booleanColumns  — boolean → 0/1 before insert
     // config.dateColumns     — date columns (explicit override)
     // config.display_name    — display name in table list
+    // config.readOnly        — disable edit/import/delete in UI & router
+    // config.canEdit/canImport/canDelete — fine-grained table policy flags
+    // config.handlers        — forwarded to engine.setTableHandlers(table, handlers)
+    //                          { select, insert, update, delete }
     // ─────────────────────────────────────────────────────────
 
     register(tableInstance, config = {}) {

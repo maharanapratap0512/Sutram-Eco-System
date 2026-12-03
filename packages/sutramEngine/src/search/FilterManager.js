@@ -255,11 +255,26 @@ class FilterManager {
   _sanitizeWhere(where, tbl) {
     if (!where) return {};
     if (typeof where === 'string') return where;
-    if (typeof where === 'object' && typeof where.__sql === 'string') return where;
     if (typeof where !== 'object') return {};
 
     const clean = {};
     for (const [col, val] of Object.entries(where)) {
+      if (col === '__sql' && typeof val === 'string') {
+        clean.__sql = val;
+        continue;
+      }
+      if (col === '__params' && Array.isArray(val)) {
+        clean.__params = val;
+        continue;
+      }
+      if (col === '__clauses' && Array.isArray(val)) {
+        clean.__clauses = val;
+        continue;
+      }
+      if (col === '__and' && Array.isArray(val)) {
+        clean.__and = val.map(child => this._sanitizeWhere(child, tbl));
+        continue;
+      }
       if (val === undefined || val === '') continue;
       if (tbl?.columns?.[col]) {
         clean[col] = val;
@@ -268,6 +283,59 @@ class FilterManager {
       }
     }
     return clean;
+  }
+
+  /**
+   * Composes caller/client `where` + table-level `handlers.select` SQL pushdown
+   * (`where`, parameterized `sql`/`clauses`, and `defaultFilters`) via logical `AND`
+   * so user filters narrow results further without overriding security scope.
+   * @private
+   */
+  async _applySelectPushdown(tableName, tbl, cleanWhere, defaultFilters = [], { req = null, action = 'view', query = '', column = null, skipHandlers = false } = {}) {
+    if (skipHandlers || typeof this.engine?.resolveTableSelectScope !== 'function') {
+      return { mergedWhere: cleanWhere, defaultFilters };
+    }
+
+    const scope = await this.engine.resolveTableSelectScope(tableName, {
+      req,
+      action,
+      query,
+      column,
+      where: cleanWhere
+    });
+    if (!scope) {
+      return { mergedWhere: cleanWhere, defaultFilters };
+    }
+
+    const layers = [];
+    const hasCleanKeys = typeof cleanWhere === 'string'
+      ? Boolean(cleanWhere.trim())
+      : (cleanWhere && typeof cleanWhere === 'object' && Object.keys(cleanWhere).length > 0);
+    if (hasCleanKeys) layers.push(cleanWhere);
+
+    if (scope.where) {
+      const sanitizedScopeWhere = this._sanitizeWhere(scope.where, tbl);
+      if (sanitizedScopeWhere && Object.keys(sanitizedScopeWhere).length > 0) {
+        layers.push(sanitizedScopeWhere);
+      }
+    }
+
+    if (Array.isArray(scope.clauses) && scope.clauses.length > 0) {
+      layers.push({ __clauses: scope.clauses });
+    }
+
+    let mergedWhere = cleanWhere;
+    if (layers.length === 1) {
+      mergedWhere = layers[0];
+    } else if (layers.length > 1) {
+      mergedWhere = { __and: layers };
+    }
+
+    const mergedDefaults = (Array.isArray(scope.defaultFilters) && scope.defaultFilters.length > 0)
+      ? [...defaultFilters, ...scope.defaultFilters]
+      : defaultFilters;
+
+    return { mergedWhere, defaultFilters: mergedDefaults };
   }
 
   _sanitizeOrderBy(orderBy, tbl) {
@@ -319,15 +387,26 @@ class FilterManager {
       orderBy = null,
       userContext = null,
       requireCriteria = false,
-      defaultFiltersOverride = null
+      defaultFiltersOverride = null,
+      req = null,
+      skipHandlers = false
     } = {}
   ) {
     const tbl = this.engine.table(tableName);
     const parsedAST = OmniQueryParser.parse(String(query || '').trim());
 
-    const defaultFilters = Array.isArray(defaultFiltersOverride)
+    const baseDefaultFilters = Array.isArray(defaultFiltersOverride)
       ? defaultFiltersOverride
       : ((await this.getActiveDefaultFiltersMap([tableName]))[tableName] || []);
+
+    const cleanWhere = this._sanitizeWhere(where, tbl);
+    const { mergedWhere, defaultFilters } = await this._applySelectPushdown(
+      tableName,
+      tbl,
+      cleanWhere,
+      baseDefaultFilters,
+      { req, action: 'view', query, skipHandlers }
+    );
 
     const enforcedSpec = SuperiorFilterEnforcer.enforce({
       tableName,
@@ -336,11 +415,10 @@ class FilterManager {
       userContext
     });
 
-    const cleanWhere = this._sanitizeWhere(where, tbl);
     const safeOrderBy = this._sanitizeOrderBy(orderBy, tbl);
 
     return await tbl.search(enforcedSpec, {
-      where: cleanWhere,
+      where: mergedWhere,
       orderBy: safeOrderBy,
       limit,
       offset,
@@ -353,7 +431,7 @@ class FilterManager {
   // 4. UNIFIED MULTI-TABLE OMNI-SEARCH (Spotlight Ctrl+K)
   // ─────────────────────────────────────────────────────────────────────────
 
-  async searchOmni({ query = '', userContext = null, partitionResolver = null, limitPerTable = 15, offsetPerTable = 0, full = false } = {}) {
+  async searchOmni({ query = '', userContext = null, partitionResolver = null, req = null, skipHandlers = false, limitPerTable = 15, offsetPerTable = 0, full = false } = {}) {
     const parsedAST = OmniQueryParser.parse(String(query || '').trim());
 
     if (parsedAST.isEmpty) {
@@ -384,18 +462,27 @@ class FilterManager {
           }
         }
 
-        const defaultFilters = tableFiltersMap[tableName] || [];
+        const baseDefaultFilters = tableFiltersMap[tableName] || [];
+        const rawPartWhere = typeof partitionResolver === 'function' ? await partitionResolver(tableName) : null;
+        const cleanPartWhere = rawPartWhere ? this._sanitizeWhere(rawPartWhere, table) : {};
+
+        const { mergedWhere, defaultFilters } = await this._applySelectPushdown(
+          tableName,
+          table,
+          cleanPartWhere,
+          baseDefaultFilters,
+          { req, action: 'omni', query, skipHandlers }
+        );
+
         const enforcedSpec = SuperiorFilterEnforcer.enforce({
           tableName,
           defaultFilters,
           userCriteria: parsedAST,
           userContext
         });
-        const rawPartWhere = typeof partitionResolver === 'function' ? await partitionResolver(tableName) : null;
-        const cleanPartWhere = rawPartWhere ? this._sanitizeWhere(rawPartWhere, table) : {};
 
         const result = await table.search(enforcedSpec, {
-          where: cleanPartWhere,
+          where: mergedWhere,
           limit: limitPerTable,
           offset: offsetPerTable,
           full,
@@ -435,7 +522,7 @@ class FilterManager {
             userContext
           });
           const fallbackRes = await table.search(baseEnforced, {
-            where: cleanPartWhere,
+            where: mergedWhere,
             limit: limitPerTable,
             offset: offsetPerTable,
             full,
@@ -480,17 +567,24 @@ class FilterManager {
   // 5. UNIFIED DISTINCT VALUES & SEARCHABLE COLUMNS DISCOVERY
   // ─────────────────────────────────────────────────────────────────────────
 
-  async getDistinctValues(tableName, column, { where = {}, userContext = null, limit = null, orderBy = null } = {}) {
+  async getDistinctValues(tableName, column, { where = {}, userContext = null, limit = null, orderBy = null, req = null, skipHandlers = false } = {}) {
     const tbl = this.engine.table(tableName);
-    const defaultFilters = (await this.getActiveDefaultFiltersMap([tableName]))[tableName] || [];
+    const baseDefaultFilters = (await this.getActiveDefaultFiltersMap([tableName]))[tableName] || [];
+    const cleanWhere = this._sanitizeWhere(where, tbl);
+    const { mergedWhere, defaultFilters } = await this._applySelectPushdown(
+      tableName,
+      tbl,
+      cleanWhere,
+      baseDefaultFilters,
+      { req, action: 'distinct', column, skipHandlers }
+    );
     const enforcedSpec = SuperiorFilterEnforcer.enforce({
       tableName,
       defaultFilters,
       userCriteria: null,
       userContext
     });
-    const cleanWhere = this._sanitizeWhere(where, tbl);
-    return await tbl.distinct(column, cleanWhere, { enforcedSpec, limit, orderBy });
+    return await tbl.distinct(column, mergedWhere, { enforcedSpec, limit, orderBy });
   }
 
   async getSearchableColumns(excelConfigs = null) {

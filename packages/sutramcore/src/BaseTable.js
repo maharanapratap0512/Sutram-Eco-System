@@ -764,72 +764,94 @@ class BaseTable {
             return { clause: trimmed ? `WHERE ${trimmed}` : '', params: [] };
         }
 
-        if (typeof where === 'object' && typeof where.__sql === 'string') {
-            const trimmed = where.__sql.trim();
-            return {
-                clause: trimmed ? `WHERE ${trimmed}` : '',
-                params: Array.isArray(where.__params) ? where.__params : []
-            };
-        }
-
         if (typeof where === 'object') {
-            const keys = Object.keys(where);
-            if (keys.length === 0) return { clause: '', params: [] };
+            const subAnd = Array.isArray(where.__and) ? where.__and : null;
+            const extraClauses = Array.isArray(where.__clauses) ? where.__clauses : null;
+            const rawSql = typeof where.__sql === 'string' ? where.__sql.trim() : '';
+            const rawParams = Array.isArray(where.__params) ? where.__params : [];
+
+            const keys = Object.keys(where).filter(
+                k => k !== '__sql' && k !== '__params' && k !== '__clauses' && k !== '__and'
+            );
             const params = [];
-            const clause = keys
-                .map(k => {
-                    let colKey = k;
-                    // Transparently map _id or id if the exact column does not exist on this table
-                    if (this.columns && !this.columns[colKey]) {
-                        if ((colKey === '_id' || colKey === 'id') && this.pkName) {
-                            colKey = this.pkName;
-                        }
+            const parts = [];
+
+            for (const k of keys) {
+                let colKey = k;
+                // Transparently map _id or id if the exact column does not exist on this table
+                if (this.columns && !this.columns[colKey]) {
+                    if ((colKey === '_id' || colKey === 'id') && this.pkName) {
+                        colKey = this.pkName;
                     }
-                    const col = colKey.includes('.')
-                        ? colKey
-                        : (prefixTable ? `"${this.tableName}"."${colKey}"` : `"${colKey}"`);
-                    const val = where[k];
-                    if (Array.isArray(val)) {
-                        if (val.length === 0) return '1=0'; // Safe fallback for empty array
-                        const hasBlank = val.includes('__BLANK__') || val.includes('');
-                        const nonBlanks = val.filter(v => v !== '__BLANK__' && v !== '');
-                        const conds = [];
-                        if (nonBlanks.length > 0) {
-                            params.push(...nonBlanks);
-                            conds.push(`${col} IN (${nonBlanks.map(() => '?').join(', ')})`);
-                        }
-                        if (hasBlank) {
-                            conds.push(`(${col} IS NULL OR ${col} = '')`);
-                        }
-                        return conds.length > 0 ? `(${conds.join(' OR ')})` : '1=0';
+                }
+                const col = colKey.includes('.')
+                    ? colKey
+                    : (prefixTable ? `"${this.tableName}"."${colKey}"` : `"${colKey}"`);
+                const val = where[k];
+                if (Array.isArray(val)) {
+                    if (val.length === 0) { parts.push('1=0'); continue; }
+                    const hasBlank = val.includes('__BLANK__') || val.includes('');
+                    const nonBlanks = val.filter(v => v !== '__BLANK__' && v !== '');
+                    const conds = [];
+                    if (nonBlanks.length > 0) {
+                        params.push(...nonBlanks);
+                        conds.push(`${col} IN (${nonBlanks.map(() => '?').join(', ')})`);
                     }
-                    if (val === '__BLANK__') {
-                        return `(${col} IS NULL OR ${col} = '')`;
+                    if (hasBlank) {
+                        conds.push(`(${col} IS NULL OR ${col} = '')`);
                     }
-                    if (val !== null && typeof val === 'object' && val.constructor === Object) {
-                        const opKeys = Object.keys(val);
-                        if (opKeys.length > 0) {
-                            const subClauses = opKeys.map(op => {
-                                const subVal = val[op];
-                                const upperOp = op.trim().toUpperCase();
-                                if (subVal === null) {
-                                    if (upperOp === '!=' || upperOp === '<>' || upperOp === 'IS NOT') return `${col} IS NOT NULL`;
-                                    if (upperOp === '=' || upperOp === 'IS') return `${col} IS NULL`;
-                                }
-                                params.push(subVal);
-                                return `${col} ${op} ?`;
-                            });
-                            return subClauses.join(' AND ');
-                        }
+                    parts.push(conds.length > 0 ? `(${conds.join(' OR ')})` : '1=0');
+                } else if (val === '__BLANK__') {
+                    parts.push(`(${col} IS NULL OR ${col} = '')`);
+                } else if (val !== null && typeof val === 'object' && val.constructor === Object) {
+                    const opKeys = Object.keys(val);
+                    if (opKeys.length > 0) {
+                        const subClauses = opKeys.map(op => {
+                            const subVal = val[op];
+                            const upperOp = op.trim().toUpperCase();
+                            if (subVal === null) {
+                                if (upperOp === '!=' || upperOp === '<>' || upperOp === 'IS NOT') return `${col} IS NOT NULL`;
+                                if (upperOp === '=' || upperOp === 'IS') return `${col} IS NULL`;
+                            }
+                            params.push(subVal);
+                            return `${col} ${op} ?`;
+                        });
+                        parts.push(subClauses.join(' AND '));
                     }
-                    if (val === null) {
-                        return `${col} IS NULL`;
-                    }
+                } else if (val === null) {
+                    parts.push(`${col} IS NULL`);
+                } else {
                     params.push(val);
-                    return `${col} = ?`;
-                })
-                .join(' AND ');
-            return { clause: `WHERE ${clause}`, params: params };
+                    parts.push(`${col} = ?`);
+                }
+            }
+
+            if (rawSql) {
+                parts.push(`(${rawSql})`);
+                params.push(...rawParams);
+            }
+            if (extraClauses) {
+                for (const c of extraClauses) {
+                    const sql = typeof c?.sql === 'string' ? c.sql.trim() : '';
+                    if (sql) {
+                        parts.push(`(${sql})`);
+                        if (Array.isArray(c.params)) params.push(...c.params);
+                    }
+                }
+            }
+            if (subAnd) {
+                for (const child of subAnd) {
+                    const sub = this._buildWhere(child, prefixTable);
+                    if (sub.clause) {
+                        parts.push(`(${sub.clause.replace(/^WHERE\s+/i, '')})`);
+                        params.push(...sub.params);
+                    }
+                }
+            }
+
+            return parts.length > 0
+                ? { clause: `WHERE ${parts.join(' AND ')}`, params }
+                : { clause: '', params: [] };
         }
 
         return { clause: '', params: [] };

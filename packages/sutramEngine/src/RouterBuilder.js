@@ -430,6 +430,7 @@ function buildRouter(engine, options = {}) {
                 query: String(query || '').trim(),
                 userContext: req.projectUser || null,
                 partitionResolver: (tblName) => resolvePartition(req, tblName, 'view'),
+                req,
                 limitPerTable: parseInt(limitPerTable || limit, 10) || 15,
                 offsetPerTable: parseInt(offsetPerTable, 10) || 0,
                 full: Boolean(full)
@@ -1220,7 +1221,8 @@ function buildRouter(engine, options = {}) {
                 offset,
                 orderBy,
                 full,
-                userContext: req.projectUser || null
+                userContext: req.projectUser || null,
+                req
             });
 
             const result = engine.auth
@@ -1229,7 +1231,7 @@ function buildRouter(engine, options = {}) {
 
             ok(res, result, { total: searchRes.total, count: result.length });
         } catch (e) {
-            fail(res, e);
+            fail(res, e, e?.statusCode || 400);
         }
     });
 
@@ -1242,9 +1244,28 @@ function buildRouter(engine, options = {}) {
             const acc = checkAccess(req, req.params.table, 'view');
             if (!acc.allowed) return fail(res, `Access Denied: cannot view "${req.params.table}"`, 403);
 
-            const row = await tbl.getById(Number(req.params.id));
-            if (!row) return fail(res, `Record ${req.params.id} not found`, 404);
+            const targetId = Number(req.params.id);
+            const pk = tbl.pkName || '_id';
             const partWhere = await resolvePartition(req, req.params.table, 'view');
+            const hasSelectHandler = typeof engine.getTableHandlers?.(req.params.table)?.select === 'function';
+
+            let row;
+            if (hasSelectHandler) {
+                const scopedWhere = engine.mergeScopedWhere({ [pk]: targetId }, acc.ownFilter, partWhere);
+                const found = await engine.search(req.params.table, '', {
+                    where: scopedWhere,
+                    limit: 1,
+                    offset: 0,
+                    full: true,
+                    userContext: req.projectUser || null,
+                    req
+                });
+                row = found?.rows?.[0] || null;
+            } else {
+                row = await tbl.getById(targetId);
+            }
+
+            if (!row) return fail(res, `Record ${req.params.id} not found`, 404);
             if (partWhere && !engine.matchesPartition(row, partWhere)) {
                 return fail(res, `Access Denied: record belongs to a different partition`, 403);
             }
@@ -1256,7 +1277,7 @@ function buildRouter(engine, options = {}) {
                 : row;
             ok(res, safeRow);
         } catch (e) {
-            fail(res, e);
+            fail(res, e, e?.statusCode || 400);
         }
     });
 
@@ -1297,8 +1318,11 @@ function buildRouter(engine, options = {}) {
             if (!acc.allowed) return fail(res, `Access Denied: cannot query "${req.params.table}"`, 403);
 
             const { where = {}, search = '', limit = null, page = 1, orderBy = null, full = true } = req.body ?? {};
+            const cleanClientWhere = (where && typeof where === 'object' && !Array.isArray(where))
+                ? Object.fromEntries(Object.entries(where).filter(([k]) => !k.startsWith('__')))
+                : {};
             const partWhere = await resolvePartition(req, req.params.table, 'view');
-            const scopedWhere = engine.mergeScopedWhere(where, acc.ownFilter, partWhere);
+            const scopedWhere = engine.mergeScopedWhere(cleanClientWhere, acc.ownFilter, partWhere);
             const offset = limit ? (page - 1) * limit : null;
 
             const searchRes = await engine.search(req.params.table, search, {
@@ -1307,7 +1331,8 @@ function buildRouter(engine, options = {}) {
                 offset,
                 orderBy,
                 full,
-                userContext: req.projectUser || null
+                userContext: req.projectUser || null,
+                req
             });
 
             const result = engine.auth
@@ -1316,7 +1341,7 @@ function buildRouter(engine, options = {}) {
 
             ok(res, result, { total: searchRes.total, count: result.length });
         } catch (e) {
-            fail(res, e);
+            fail(res, e, e?.statusCode || 400);
         }
     });
 

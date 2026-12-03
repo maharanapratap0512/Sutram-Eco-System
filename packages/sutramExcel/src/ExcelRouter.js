@@ -343,7 +343,21 @@ function buildExcelRouter(sutramExcel) {
             if (!acc.allowed) return;
             const partWhere = await resolvePartition(req, tblName, 'view');
             const where = mergePartitionWhere({}, acc.ownFilter, partWhere);
-            const rawRows = await sutramExcel.engine.getAll(tblName, where, { full: false });
+            const hasSelectHandler = typeof sutramExcel.engine.getTableHandlers?.(tblName)?.select === 'function';
+            let rawRows;
+            if (hasSelectHandler) {
+                const scopedRes = await sutramExcel.engine.search(tblName, '', {
+                    where,
+                    limit: null,
+                    offset: null,
+                    full: false,
+                    userContext: req.projectUser || null,
+                    req
+                });
+                rawRows = scopedRes?.rows || [];
+            } else {
+                rawRows = await sutramExcel.engine.getAll(tblName, where, { full: false });
+            }
             const rows = sutramExcel.engine.auth
                 ? sutramExcel.engine.auth.maskRows(tblName, rawRows, req.unmaskedCols || new Set())
                 : rawRows;
@@ -437,7 +451,10 @@ function buildExcelRouter(sutramExcel) {
             let filterObj = {};
             if (req.query._filters) {
                 try {
-                    filterObj = typeof req.query._filters === 'string' ? JSON.parse(req.query._filters) : req.query._filters;
+                    const parsed = typeof req.query._filters === 'string' ? JSON.parse(req.query._filters) : req.query._filters;
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                        filterObj = Object.fromEntries(Object.entries(parsed).filter(([k]) => !k.startsWith('__')));
+                    }
                 } catch {}
             }
 
@@ -470,7 +487,8 @@ function buildExcelRouter(sutramExcel) {
                 offset,
                 full,
                 orderBy,
-                userContext: req.projectUser || null
+                userContext: req.projectUser || null,
+                req
             });
 
             const safeRows = sutramExcel.engine.auth
@@ -479,7 +497,7 @@ function buildExcelRouter(sutramExcel) {
 
             ok(res, safeRows, { total: result.total, count: safeRows.length, offset, limit });
         } catch (e) {
-            fail(res, e, 500);
+            fail(res, e, e?.statusCode || 500);
         }
     });
 
@@ -531,11 +549,12 @@ function buildExcelRouter(sutramExcel) {
             const scopedWhere = mergePartitionWhere({}, acc.ownFilter, partWhere);
             const result = await Promise.resolve(sutramExcel.engine.distinct(tblName, validCol, {
                 where: scopedWhere,
-                userContext: req.projectUser || null
+                userContext: req.projectUser || null,
+                req
             }));
             ok(res, result);
         } catch (e) {
-            fail(res, e, 500);
+            fail(res, e, e?.statusCode || 500);
         }
     });
 

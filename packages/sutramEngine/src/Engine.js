@@ -246,6 +246,44 @@ class Engine {
     // TRIGGER-AWARE CRUD (Uniform Async Footprint + Rule 13 Tx)
     // ─────────────────────────────────────────────────────────
 
+    /**
+     * Registers custom business-logic handlers for a table across ALL Sutram entry points:
+     * programmatic `engine.*()` calls, `/api/:table` CRUD endpoints, and `/_sutram/excel/*`.
+     *
+     * Supported handlers:
+     *
+     * 1. `select({ tableName, req, engine, action, query, column, where, tableConfig })`
+     *    SQL Pushdown restriction hook applied BEFORE reads (`search`, `distinct`, `searchOmni`,
+     *    `/api/:table`, `/api/:table/:id`, `/_sutram/excel/data/:table`, `/_sutram/excel/filter-values`,
+     *    and `/_sutram/excel/ref-data`).
+     *    Sutram automatically enforces partition, ownership, Superior Default Filters, Excel column
+     *    filters (`_filters`), Omni/search queries (`_search`), sorting, pagination, distinct counts,
+     *    FK joins, and column password masking ON TOP OF your restriction.
+     *
+     *    Return any combination of (combined via logical `AND`), or `null` for no restriction:
+     *    - `{ where: { active: 1 } }`                  — structured column filters / operators
+     *    - `{ sql: 't.id IN (...)', params: [1] }`     — parameterized SQL predicate (prefer unquoted `table.col` for SQLite+MySQL portability)
+     *    - `{ clauses: [{ sql, params }] }`            — multiple parameterized SQL predicates
+     *    - `{ defaultFilters: [{ filter_expr: ... }] }` — extra SuperiorFilterEnforcer rules/expressions
+     *    - `{ deny: true, error, statusCode: 403 }`    — reject read access cleanly
+     *    - Shorthand: returning `{ col: val }` directly is treated as `{ where: { col: val } }`.
+     *
+     * 2. `insert({ row, tableName, req, engine, tableConfig, defaultInsert })`
+     *    Runs instead of standard DB insert. Call `defaultInsert(nextRow?)` to execute Engine's
+     *    standard transaction + SQL triggers + core insert cleanly without re-triggering handlers.
+     *
+     * 3. `update({ id, where, row, existingRow, tableName, req, engine, tableConfig, defaultUpdate })`
+     *    Runs instead of standard DB update. Call `defaultUpdate(nextRow?, nextWhere?)` for standard write.
+     *
+     * 4. `delete({ id, where, existingRow, existingRows, tableName, req, engine, tableConfig, defaultDelete })`
+     *    Runs instead of standard FK check + delete. Call `defaultDelete(nextWhere?)` for standard delete.
+     *
+     * Any write handler may reject softly by returning `{ status: 'rejected', statusCode?: number, error: string }`.
+     *
+     * @param {string} tableName
+     * @param {Object|null} handlers - Pass `null` to clear handlers for the table.
+     * @returns {Engine}
+     */
     setTableHandlers(tableName, handlers = null) {
         if (!tableName) return this;
         if (handlers && typeof handlers === 'object') {
@@ -258,6 +296,72 @@ class Engine {
 
     getTableHandlers(tableName) {
         return (tableName && this._tableHandlers[tableName]) ? this._tableHandlers[tableName] : null;
+    }
+
+    /**
+     * Resolves and normalizes SQL pushdown restrictions from `handlers.select`.
+     * Throws 403 Error if the handler explicitly returns `{ deny: true }`.
+     *
+     * @param {string} tableName
+     * @param {Object} [ctx]
+     * @returns {Promise<{ where: Object|null, clauses: Array<{sql: string, params: Array}>, defaultFilters: Array }|null>}
+     */
+    async resolveTableSelectScope(tableName, ctx = {}) {
+        if (!tableName || ctx.skipHandlers) return null;
+        const selectFn = this._tableHandlers[tableName]?.select;
+        if (typeof selectFn !== 'function') return null;
+
+        const raw = await selectFn({
+            tableName,
+            req: ctx.req || null,
+            engine: this,
+            action: ctx.action || 'view',
+            query: ctx.query || '',
+            column: ctx.column || null,
+            where: ctx.where || null,
+            tableConfig: ctx.tableConfig || null
+        });
+
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+        if (raw.deny === true) {
+            const err = new Error(raw.error || `Access Denied to "${tableName}"`);
+            err.statusCode = raw.statusCode || 403;
+            throw err;
+        }
+
+        const envelopeKeys = new Set(['where', 'sql', 'params', 'clauses', 'defaultFilters', 'deny', 'error', 'statusCode']);
+        const hasEnvelopeKey = Object.keys(raw).some(k => envelopeKeys.has(k));
+
+        const where = hasEnvelopeKey
+            ? (raw.where && typeof raw.where === 'object' ? raw.where : null)
+            : raw;
+
+        const clauses = [];
+        if (typeof raw.sql === 'string' && raw.sql.trim()) {
+            clauses.push({
+                sql: raw.sql.trim(),
+                params: Array.isArray(raw.params) ? raw.params : []
+            });
+        }
+        if (Array.isArray(raw.clauses)) {
+            for (const c of raw.clauses) {
+                if (c && typeof c.sql === 'string' && c.sql.trim()) {
+                    clauses.push({
+                        sql: c.sql.trim(),
+                        params: Array.isArray(c.params) ? c.params : []
+                    });
+                }
+            }
+        }
+
+        const defaultFilters = Array.isArray(raw.defaultFilters) ? raw.defaultFilters : [];
+
+        if (!where && clauses.length === 0 && defaultFilters.length === 0) {
+            return null;
+        }
+
+        return { where, clauses, defaultFilters };
     }
 
     async insert(tableName, data, fullOrOpts = true) {
@@ -453,10 +557,10 @@ class Engine {
 
     /**
      * Unified single-table search, filtering, sorting, and pagination.
-     * Enforces Superior Default Filters + Ownership via FilterManager,
-     * and delegates all SQL compilation strictly to sutramcore.
+     * Enforces Select Pushdown handlers + Partition + Superior Default Filters + Ownership
+     * via FilterManager, and delegates all SQL compilation strictly to sutramcore.
      */
-    async search(tableName, query = '', { where = {}, limit = 100, offset = 0, full = true, orderBy = null, userContext = null, requireCriteria = false } = {}) {
+    async search(tableName, query = '', { where = {}, limit = 100, offset = 0, full = true, orderBy = null, userContext = null, requireCriteria = false, req = null, skipHandlers = false } = {}) {
         return await this.filters.searchTable(tableName, query, {
             where,
             limit,
@@ -464,7 +568,9 @@ class Engine {
             full,
             orderBy,
             userContext,
-            requireCriteria
+            requireCriteria,
+            req,
+            skipHandlers
         });
     }
 
@@ -475,6 +581,12 @@ class Engine {
         return await this.filters.searchOmni(opts);
     }
 
+    /**
+     * Registers a request-scoped partition resolver:
+     * `(req, tableName, action) => { column: value, ... } | null`
+     * Automatically filters columns against the active table schema so tables
+     * without the partition column (e.g. shared master tables) remain unaffected.
+     */
     setPartitionResolver(fn) {
         this._partitionResolver = typeof fn === 'function' ? fn : null;
         return this;
@@ -533,8 +645,8 @@ class Engine {
         return true;
     }
 
-    async distinct(tableName, column, { where = {}, userContext = null, limit = null, orderBy = null } = {}) {
-        return await this.filters.getDistinctValues(tableName, column, { where, userContext, limit, orderBy });
+    async distinct(tableName, column, { where = {}, userContext = null, limit = null, orderBy = null, req = null, skipHandlers = false } = {}) {
+        return await this.filters.getDistinctValues(tableName, column, { where, userContext, limit, orderBy, req, skipHandlers });
     }
 
     // ─────────────────────────────────────────────────────────

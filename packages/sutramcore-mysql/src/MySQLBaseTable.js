@@ -711,20 +711,19 @@ class MySQLBaseTable {
             return { clause: trimmed ? `WHERE ${trimmed}` : '', params: [] };
         }
 
-        if (typeof where === 'object' && typeof where.__sql === 'string') {
-            const trimmed = where.__sql.trim();
-            return {
-                clause: trimmed ? `WHERE ${trimmed}` : '',
-                params: Array.isArray(where.__params) ? where.__params : []
-            };
-        }
-
         if (typeof where === 'object') {
-            const keys = Object.keys(where);
-            if (keys.length === 0) return { clause: '', params: [] };
+            const subAnd = Array.isArray(where.__and) ? where.__and : null;
+            const extraClauses = Array.isArray(where.__clauses) ? where.__clauses : null;
+            const rawSql = typeof where.__sql === 'string' ? where.__sql.trim() : '';
+            const rawParams = Array.isArray(where.__params) ? where.__params : [];
 
+            const keys = Object.keys(where).filter(
+                k => k !== '__sql' && k !== '__params' && k !== '__clauses' && k !== '__and'
+            );
             const params = [];
-            const clause = keys.map(k => {
+            const parts = [];
+
+            for (const k of keys) {
                 let colKey = k;
                 if (this.columns && !this.columns[colKey]) {
                     if ((colKey === '_id' || colKey === 'id') && this.pkName) {
@@ -737,7 +736,7 @@ class MySQLBaseTable {
                 const val = where[k];
 
                 if (Array.isArray(val)) {
-                    if (val.length === 0) return '1=0';
+                    if (val.length === 0) { parts.push('1=0'); continue; }
                     const hasBlank = val.includes('__BLANK__') || val.includes('');
                     const nonBlanks = val.filter(v => v !== '__BLANK__' && v !== '');
                     const conds = [];
@@ -748,12 +747,10 @@ class MySQLBaseTable {
                     if (hasBlank) {
                         conds.push(`(${colExpr} IS NULL OR ${colExpr} = '')`);
                     }
-                    return conds.length > 0 ? `(${conds.join(' OR ')})` : '1=0';
-                }
-                if (val === '__BLANK__') {
-                    return `(${colExpr} IS NULL OR ${colExpr} = '')`;
-                }
-                if (val !== null && typeof val === 'object' && val.constructor === Object) {
+                    parts.push(conds.length > 0 ? `(${conds.join(' OR ')})` : '1=0');
+                } else if (val === '__BLANK__') {
+                    parts.push(`(${colExpr} IS NULL OR ${colExpr} = '')`);
+                } else if (val !== null && typeof val === 'object' && val.constructor === Object) {
                     const opKeys = Object.keys(val);
                     if (opKeys.length > 0) {
                         const subClauses = opKeys.map(op => {
@@ -766,17 +763,42 @@ class MySQLBaseTable {
                             params.push(subVal);
                             return `${colExpr} ${op} ?`;
                         });
-                        return subClauses.join(' AND ');
+                        parts.push(subClauses.join(' AND '));
+                    }
+                } else if (val === null) {
+                    parts.push(`${colExpr} IS NULL`);
+                } else {
+                    params.push(val);
+                    parts.push(`${colExpr} = ?`);
+                }
+            }
+
+            if (rawSql) {
+                parts.push(`(${rawSql})`);
+                params.push(...rawParams);
+            }
+            if (extraClauses) {
+                for (const c of extraClauses) {
+                    const sql = typeof c?.sql === 'string' ? c.sql.trim() : '';
+                    if (sql) {
+                        parts.push(`(${sql})`);
+                        if (Array.isArray(c.params)) params.push(...c.params);
                     }
                 }
-                if (val === null) {
-                    return `${colExpr} IS NULL`;
+            }
+            if (subAnd) {
+                for (const child of subAnd) {
+                    const sub = this._buildWhere(child, prefixTable);
+                    if (sub.clause) {
+                        parts.push(`(${sub.clause.replace(/^WHERE\s+/i, '')})`);
+                        params.push(...sub.params);
+                    }
                 }
-                params.push(val);
-                return `${colExpr} = ?`;
-            }).join(' AND ');
+            }
 
-            return { clause: `WHERE ${clause}`, params };
+            return parts.length > 0
+                ? { clause: `WHERE ${parts.join(' AND ')}`, params }
+                : { clause: '', params: [] };
         }
 
         return { clause: '', params: [] };
